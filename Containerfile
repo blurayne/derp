@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxtst-dev libxfixes-dev libxxf86vm-dev \
         libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
         libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev \
-        libvulkan-dev libgl-dev \
+        libvulkan-dev libgl-dev glslang-tools \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
