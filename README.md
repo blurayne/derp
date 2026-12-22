@@ -1209,6 +1209,8 @@ Turn the models on and off with **Voxel models** in F4. They are on by default a
 
 Every Deaths choice works with the models: the game's own death frames, the procedural falls and both ragdolls draw the model in place of the sprite, and **Fall style** applies to them too. The software renderer and Heretic keep sprites.
 
+**Voxel style** in F4 picks how the models are drawn. **Original** draws each voxel as a shaded cube face, which is the fastest. The other ten are the presets from the voxel lab (`tests/voxel_styles.html`, a page you open in a browser with your own KVX files), drawn with the same algorithms: Lab defaults, HD sculpt, Pixel-art HD, Deep relief, Soft clay, Crisp pixel skin, Low-poly facets, Retro pixel, Classic voxel cubes and Plain voxels. The smooth presets build a surface-nets mesh from the voxels, smooth it, and shade it per pixel, then fit the result back into the palette. That takes a moment per model and facing, so background threads draw these cards. Until a card is ready, the thing shows the nearest facing already drawn in that style, or the Original card. Falls and ragdolls always use Original. `-voxelstyle <0-10>` overrides the setting for one run. `-voxeltest` also saves `voxelstyles.png`, a few models in every style side by side, and prints how long each style took.
+
 ## How the sound works
 
 Sound gets the same treatment as the graphics and is as big a part of the

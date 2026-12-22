@@ -4,19 +4,26 @@
    lightest, bottom darkest) so it stays in the palette. The picture gets sprite normals and is uploaded like
    a ragdoll's card (ragdoll.cpp ragdollCard), so the thing is lit, shadowed and mirrored as a sprite is.
    Shared cards are drawn once per (model, 32nd of a turn, pitch step, mirror) and kept; a posed model
-   (falls, ragdolls) has a card of its own, drawn again each call. */
+   (falls, ragdolls) has a card of its own, drawn again each call.
+   F4's Voxel style (voxel_style.h) draws the shared cards in one of the voxel lab's presets instead. Those
+   take a while, so worker threads draw them; until one is there the thing shows the nearest facing already
+   drawn in the style, or the original card. Posed cards stay original. */
 #include "voxel_card.h"
+#include "voxel_style.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <deque>
+#include <thread>
 #include <tuple>
 
 namespace doom3d {
 constexpr int keyBase=-0x60000000;          // image keys clear of walls, lumps, blood and ragdoll cards (-0x50000000)
 constexpr int ownBase=keyBase-0x10000000;   // the cards callers name themselves
 constexpr int turnSteps=32,pitchMost=30,pitchStep=5,cardsMost=512;
+constexpr size_t pixelsMost=24u<<20;        // the shared cards' pixels kept, all told (styled cards are large)
 static int sharedSerial=0,ownSerial=0;
-
-// A picture drawn: size square, two bytes a pixel (colour, alpha), the card's centre at up (from the pivot),
-// the row of the pivot's own height.
-struct Raster { int size=0,k=1;float up=0,pivotRow=0,pivotColumn=0;std::vector<byte> pixels; };
 
 // Model axes: x right, y forward (as KVX has them), z up; the model's front is its -y side (the one a viewer sees
 // from the front of the KVX), and it faces the thing's angle turned by turn (radians, counter-clockwise from
@@ -24,8 +31,8 @@ struct Raster { int size=0,k=1;float up=0,pivotRow=0,pivotColumn=0;std::vector<b
 static void raster(const VoxelModel &m,const VoxelPose *pose,float turn,float pitch,bool mirror,const byte *colormap,Raster &out) {
     float s=m.scale>0?m.scale:1;
     bool posed=pose&&pose->positions.size()==m.voxels.size();
-    out.k=std::max({m.xs,m.ys,m.zs})*s<=64?2:1;
-    int k=out.k;
+    int k=std::max({m.xs,m.ys,m.zs})*s<=64?2:1;
+    out.k=k;
     float ct=std::cos(turn),st=std::sin(turn),cp=std::cos(pitch),sp=std::sin(pitch);
     auto view=[&](V3 p) {
         float a=-p.y,l=p.x;     // forward, left of the model
@@ -120,12 +127,90 @@ static RagdollCard place(int key,const Raster &r,const std::vector<byte> &pixels
     return card;
 }
 
+// Shared cards by (model, facing step, tilt, mirror, style).
+using CardId=std::tuple<const VoxelModel*,int,int,int,int>;
 struct Cached { RagdollCard card;uint64_t used; };
-static std::map<std::tuple<const VoxelModel*,int,int,int>,Cached> cache;
+static std::map<CardId,Cached> cache;
 static uint64_t cacheTick=0;
+static size_t cachedPixels=0;
 
 int voxelNewKey() {return ownBase+(++ownSerial&0x0fffffff);}
 void voxelDropKey(int key) {if(key)dropImage(key);}
+
+// The picture kept as the card for id: the cards used longest ago make room (by count and pixels).
+static RagdollCard keep(const CardId &id,Raster &r) {
+    auto found=cache.find(id);
+    int key=found!=cache.end()?found->second.card.key:keyBase+(++sharedSerial&0x0fffffff);
+    if(found!=cache.end())cachedPixels-=(size_t)found->second.card.size*found->second.card.size,cache.erase(found);
+    size_t pixels=(size_t)r.size*r.size;
+    while(!cache.empty()&&((int)cache.size()>=cardsMost||cachedPixels+pixels>pixelsMost)) {
+        auto oldest=cache.begin();
+        for(auto it=cache.begin();it!=cache.end();++it)if(it->second.used<oldest->second.used)oldest=it;
+        cachedPixels-=(size_t)oldest->second.card.size*oldest->second.card.size;
+        dropImage(oldest->second.card.key);cache.erase(oldest);
+    }
+    RagdollCard card=place(key,r,r.pixels);
+    store(key,r);
+    cache[id]={card,++cacheTick};cachedPixels+=pixels;
+    return card;
+}
+
+// A styled card asked for: drawn by a worker (state 0 waiting, 1 drawing, 2 drawn, 3 given up).
+struct Wish { const VoxelModel *model;int style;float turn,pitch;bool mirror;unsigned generation;Raster raster;std::atomic<int> state{0}; };
+// The workers and their queue, newest wish first. Never freed: the threads may still be drawing at exit.
+struct Workers { std::mutex lock;std::condition_variable wake;std::deque<std::shared_ptr<Wish>> queue;std::atomic<unsigned> generation{0};int threads=0;byte palette[768]; };
+static Workers *workers=nullptr;
+static std::map<CardId,std::shared_ptr<Wish>> wishes;
+static int cardStyle=0;
+constexpr size_t queueMost=96;
+
+static void work(Workers *w) {
+    for(;;) {
+        std::shared_ptr<Wish> wish;
+        {
+            std::unique_lock<std::mutex> hold(w->lock);
+            w->wake.wait(hold,[&] {return !w->queue.empty();});
+            wish=w->queue.back();w->queue.pop_back();
+        }
+        if(wish->generation!=w->generation.load()) {wish->state=3;continue;}   // the style changed since
+        wish->state=1;
+        bool drawn=false;
+        try {drawn=voxelStyled(*wish->model,wish->style,wish->turn,wish->pitch,wish->mirror,w->palette,wish->raster);}
+        catch(...) {}
+        wish->state=drawn?2:3;
+    }
+}
+static Workers *startWorkers() {
+    if(workers)return workers;
+    int lump=W_CheckNumForName((char*)"PLAYPAL");
+    if(lump<0||W_LumpLength(lump)<768)return nullptr;
+    workers=new Workers;
+    memcpy(workers->palette,W_CacheLumpNum(lump,PU_CACHE),768);
+    unsigned n=std::clamp(std::thread::hardware_concurrency()/4,1u,3u);
+    for(unsigned i=0;i<n;++i) {
+        try {std::thread(work,workers).detach();++workers->threads;}
+        catch(...) {}
+    }
+    return workers;
+}
+// F4's style changed: the old style's cards, wishes and model data go.
+static void restyle(int style) {
+    for(auto it=cache.begin();it!=cache.end();) {
+        if(std::get<4>(it->first)==cardStyle&&cardStyle) {
+            cachedPixels-=(size_t)it->second.card.size*it->second.card.size;
+            dropImage(it->second.card.key);it=cache.erase(it);
+        } else ++it;
+    }
+    wishes.clear();
+    if(workers) {
+        ++workers->generation;
+        std::lock_guard<std::mutex> hold(workers->lock);
+        for(auto &wish:workers->queue)wish->state=3;
+        workers->queue.clear();
+    }
+    voxelStyleForget();
+    cardStyle=style;
+}
 
 RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mirror,const VoxelPose *pose,int ownKey) {
     int tilt=(int)std::lround(std::clamp(pitch,0.0f,(float)pitchMost)/pitchStep);
@@ -137,20 +222,50 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
         store(ownKey,r);
         return card;
     }
-    auto id=std::make_tuple(&model,step,tilt,(int)mirror);
-    auto found=cache.find(id);
+    int style=std::clamp(settings.voxelStyle,0,voxelStyles-1);
+    if(style!=cardStyle)restyle(style);
+    auto found=cache.find(CardId(&model,step,tilt,(int)mirror,style));
     if(found!=cache.end()&&images.count(found->second.card.key)) {found->second.used=++cacheTick;return found->second.card;}
-    int key=found!=cache.end()?found->second.card.key:keyBase+(++sharedSerial&0x0fffffff);
-    if(found==cache.end()&&(int)cache.size()>=cardsMost) {   // the card not used for longest goes
-        auto oldest=cache.begin();
-        for(auto it=cache.begin();it!=cache.end();++it)if(it->second.used<oldest->second.used)oldest=it;
-        dropImage(oldest->second.card.key);cache.erase(oldest);
+    Workers *w=style?startWorkers():nullptr;
+    if(w&&w->threads) {
+        CardId id(&model,step,tilt,(int)mirror,style);
+        auto wish=wishes.find(id);
+        if(wish!=wishes.end()&&wish->second->state==2) {
+            RagdollCard card=keep(id,wish->second->raster);
+            wishes.erase(wish);
+            return card;
+        }
+        if(wish==wishes.end()||wish->second->state==3) {
+            if(wishes.size()>4*queueMost)   // forget the wishes done with or dropped; the ones still wanted come back
+                for(auto it=wishes.begin();it!=wishes.end();)it=it->second->state>=2?wishes.erase(it):std::next(it);
+            auto made=std::make_shared<Wish>();
+            made->model=&model;made->style=style;made->turn=turn;made->pitch=tipped;made->mirror=mirror;made->generation=w->generation;
+            {
+                std::lock_guard<std::mutex> hold(w->lock);
+                w->queue.push_back(made);
+                if(w->queue.size()>queueMost) {w->queue.front()->state=3;w->queue.pop_front();}
+            }
+            w->wake.notify_one();
+            wishes[id]=made;
+        }
+        // meanwhile the nearest facing drawn in the style
+        for(int d=1;d<=turnSteps/2;++d)for(int sg:{-1,1}) {
+            auto near=cache.find(CardId(&model,(step+sg*d)&(turnSteps-1),tilt,(int)mirror,style));
+            if(near!=cache.end()&&images.count(near->second.card.key)) {near->second.used=++cacheTick;return near->second.card;}
+        }
+        style=0;
+        found=cache.find(CardId(&model,step,tilt,(int)mirror,0));
+        if(found!=cache.end()&&images.count(found->second.card.key)) {found->second.used=++cacheTick;return found->second.card;}
+    }
+    if(style&&w) {   // no worker threads: drawn here
+        Raster r;
+        bool drawn=false;
+        try {drawn=voxelStyled(model,style,turn,tipped,mirror,w->palette,r);}
+        catch(...) {}
+        if(drawn)return keep(CardId(&model,step,tilt,(int)mirror,style),r);
     }
     Raster r;raster(model,nullptr,turn,tipped,mirror,colormapLump(),r);
-    RagdollCard card=place(key,r,r.pixels);
-    store(key,r);
-    cache[id]={card,++cacheTick};
-    return card;
+    return keep(CardId(&model,step,tilt,(int)mirror,0),r);
 }
 
 // -voxeltest: each model (once, however many frames it serves) a row of 8 facings, the pivot marked
@@ -182,21 +297,66 @@ void voxelTest() {
         if(x<0||y<0||x>=sheet->w||y>=sheet->h)return;
         ((uint32_t*)((byte*)sheet->pixels+y*sheet->pitch))[x]=SDL_MapSurfaceRGB(sheet,r,g,b);
     };
-    for(size_t row=0;row<models.size();++row)for(int n=0;n<8;++n) {
-        Raster r;raster(*models[row],nullptr,n*doomPi/4+models[row]->angleOffset*doomPi/180,0,false,colormap,r);
-        int ox=gap+n*(cell+gap)+cell/2-(int)(r.pivotColumn/r.k),oy=gap+(int)row*(cell+gap)+floorRow-(int)std::lround(r.pivotRow/r.k);
-        int minX=gap+n*(cell+gap),minY=gap+(int)row*(cell+gap);
-        for(int j=0;j<r.size;j+=r.k)for(int i=0;i<r.size;i+=r.k) {
+    // A card into a cell, pixels a map unit, its pivot at the cell's (px, py).
+    auto paste=[&](const Raster &r,float pixels,int minX,int minY,int w,int h,int px,int py) {
+        for(int y=minY;y<minY+h;++y)for(int x=minX;x<minX+w;++x) {
+            int i=(int)std::floor(r.pivotColumn+(x+0.5f-px)/pixels*r.k),j=(int)std::floor(r.pivotRow+(y+0.5f-py)/pixels*r.k);
+            if(i<0||j<0||i>=r.size||j>=r.size)continue;
             size_t at=((size_t)j*r.size+i)*2;
-            int x=ox+i/r.k,y=oy+j/r.k;
-            if(!r.pixels[at+1]||x<minX||x>=minX+cell||y<minY||y>=minY+cell)continue;
+            if(!r.pixels[at+1])continue;
             const byte *c=palette+r.pixels[at]*3;
             plot(x,y,c[0],c[1],c[2]);
         }
-        int px=minX+cell/2,py=minY+floorRow;
+    };
+    for(size_t row=0;row<models.size();++row)for(int n=0;n<8;++n) {
+        Raster r;raster(*models[row],nullptr,n*doomPi/4+models[row]->angleOffset*doomPi/180,0,false,colormap,r);
+        int minX=gap+n*(cell+gap),minY=gap+(int)row*(cell+gap),px=minX+cell/2,py=minY+floorRow;
+        paste(r,1,minX,minY,cell,cell,px,py);
         for(int d=-3;d<=3;++d) {plot(px+d,py,255,0,255);plot(px,py+d,255,0,255);}
     }
     bool saved=SDL_SavePNG(sheet,"voxeltest.png");SDL_DestroySurface(sheet);
     fprintf(stderr,"voxeltest: %d models, 8 facings each: %s (%s), rows named in voxeltest.txt.\n",(int)models.size(),"voxeltest.png",saved?"saved":"failed");
+    // voxelstyles.png: a few models (an imp, a zombieman, a demon, a Cyberdemon, else the first ones) in every
+    // Voxel style, left to right in F4's order, at four pixels a map unit, a three-quarter view.
+    std::vector<const VoxelModel*> picked;
+    for(const char *want:{"trooa","possa","sarga","cybra"})for(const VoxelModel *m:models) {
+        std::string name=m->name;
+        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) {return (char)std::tolower(c);});
+        if(name.rfind(want,0)==0) {picked.push_back(m);break;}
+    }
+    for(size_t i=0;i<models.size()&&picked.size()<4;++i)
+        if(std::find(picked.begin(),picked.end(),models[i])==picked.end())picked.push_back(models[i]);
+    int rows=(int)picked.size();
+    std::vector<Raster> drawn((size_t)rows*voxelStyles);
+    std::vector<double> took((size_t)rows*voxelStyles,0);
+    parallelFor(rows*voxelStyles,[&](int c) {
+        const VoxelModel &m=*picked[c/voxelStyles];
+        int style=c%voxelStyles;
+        float turn=1.5f*doomPi/4+m.angleOffset*doomPi/180,tipped=10*doomPi/180;
+        auto start=std::chrono::steady_clock::now();
+        if(!style||!voxelStyled(m,style,turn,tipped,false,palette,drawn[c]))raster(m,nullptr,turn,tipped,false,colormap,drawn[c]);
+        took[c]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    },4);
+    const float unitPixels=4;
+    int wide=0,tall=0;
+    for(const Raster &r:drawn) {wide=std::max(wide,(int)std::ceil(r.size/r.k*unitPixels));tall=wide;}
+    wide=std::min(wide,520);tall=std::min(tall,520);
+    SDL_Surface *styles=SDL_CreateSurface(voxelStyles*(wide+gap)+gap,rows*(tall+gap)+gap,SDL_PIXELFORMAT_RGBA32);
+    if(!styles)return;
+    sheet=styles;
+    SDL_FillSurfaceRect(sheet,nullptr,SDL_MapSurfaceRGB(sheet,24,24,28));
+    for(int c=0;c<rows*voxelStyles;++c) {
+        const Raster &r=drawn[c];
+        int minX=gap+(c%voxelStyles)*(wide+gap),minY=gap+(c/voxelStyles)*(tall+gap);
+        // the card's middle in the cell's
+        paste(r,unitPixels,minX,minY,wide,tall,minX+wide/2,minY+tall/2+(int)std::lround((r.pivotRow-r.size/2.0f)/r.k*unitPixels));
+    }
+    saved=SDL_SavePNG(sheet,"voxelstyles.png");SDL_DestroySurface(sheet);
+    fprintf(stderr,"voxelstyles: %d models x %d styles: voxelstyles.png (%s)\n",rows,voxelStyles,saved?"saved":"failed");
+    for(int style=0;style<voxelStyles;++style) {
+        double ms=0;int px=0;
+        for(int row=0;row<rows;++row)ms+=took[row*voxelStyles+style],px=std::max(px,drawn[row*voxelStyles+style].size);
+        fprintf(stderr,"  %-20s %8.1f ms the %d (cards up to %d px)\n",voxelStyleName(style),ms,rows,px);
+    }
 }
 }

@@ -144,6 +144,7 @@ struct Settings {
     int retroReflections=1; // Eighth resolution, palette colors, stepped wobble.
     int spriteFilter=0; // 0: crisp, 1: bilinear.
     int voxels=1; // Things with a installed voxel model (KVX) draw as 3D models instead of sprites; without models they stay sprites.
+    int voxelStyle=0; // 0: original voxel faces; 1-10: the voxel lab's presets (voxel_style.h).
     int sun=1; // Sun shadows baked at level load from the sky texture.
     int bakedLights=1; // Static lights baked at level load; nearby dynamic copies add flicker and detail.
     int lightModel=1; // 1 Whole level, the standard: the level lit as one model by its own lights (PLAN-light-model.md). 0 Classic: Doom's sector light with the bakes on top.

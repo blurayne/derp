@@ -414,6 +414,7 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/ragdoll_test.cpp
         platform/scene3d/voxels.cpp
         platform/scene3d/voxel_card.cpp
+        platform/scene3d/voxel_style.cpp
         platform/scene3d/wounds.cpp
         platform/scene3d/carried.cpp
         platform/scene3d/book_view.cpp

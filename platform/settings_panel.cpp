@@ -405,7 +405,14 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                     choice("sprite_filter","Sprites",&s.spriteFilter,{"Crisp pixels","Soft (bilinear)"},{0,1},
                         "Crisp keeps the artwork's pixels square; soft blends them smoothly."),
                     check("voxels","Voxel models",&s.voxels,
-                        "Draw things that have a voxel model as 3D models instead of flat sprites. Install the models with scripts/install-voxels.py; things without one stay sprites.")}},
+                        "Draw things that have a voxel model as 3D models instead of flat sprites. Install the models with scripts/install-voxels.py; things without one stay sprites."),
+                    choice("voxel_style","Voxel style",&s.voxelStyle,
+                        {"Original","Lab defaults","HD sculpt","Pixel-art HD","Deep relief","Soft clay","Crisp pixel skin","Low-poly facets","Retro pixel","Classic voxel cubes","Plain voxels"},
+                        {0,1,2,3,4,5,6,7,8,9,10},
+                        "How voxel models are drawn: Original is shaded voxel faces; the others are the voxel lab's presets (tests/voxel_styles.html), "
+                        "smoothed hulls, relief, pixel-art upscaling and lit cubes. A model's first sight in a style takes a moment and shows "
+                        "its nearest drawn facing or the original meanwhile. Falls and ragdolls stay original.",
+                        [](const Settings &d){return d.voxels!=0;})}},
                 {"Surface detail",{
                     check("surface_detail","Bump detail and metal gloss",&s.detail,
                         "Bump detail and metal gloss derived from the WAD artwork; affects dynamic lights, and static ones with bake-only lights."),

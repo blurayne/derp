@@ -279,6 +279,8 @@ void sceneInit(SDL_Window *window) {
     if(fogOption&&fogOption+1<myargc)settings.fog=atoi(myargv[fogOption+1])!=0;
     int paletteOption=M_CheckParm((char*)"-palette");
     if(paletteOption&&paletteOption+1<myargc)settings.palette=atoi(myargv[paletteOption+1])!=0;
+    int voxelStyleOption=M_CheckParm((char*)"-voxelstyle");
+    if(voxelStyleOption&&voxelStyleOption+1<myargc)settings.voxelStyle=std::clamp(atoi(myargv[voxelStyleOption+1]),0,10);
 }
 // Read on a copy: sceneInit reads them again for the rest, once the game is known.
 void earlySettings() {
