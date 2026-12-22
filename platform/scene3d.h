@@ -114,6 +114,7 @@ struct Settings {
     int reflections=1; // Mirrored scene on water.
     int retroReflections=1; // Eighth resolution, palette colors, stepped wobble.
     int spriteFilter=0; // 0: crisp, 1: bilinear.
+    int voxels=1; // Things with a installed voxel model (KVX) draw as 3D models instead of sprites; without models they stay sprites.
     int sun=1; // Sun shadows baked at level load from the sky texture.
     int bakedLights=1; // Static lights baked at level load; nearby dynamic copies add flicker and detail.
     int windowLight=1; // Openings to the sky light the rooms beside them like big soft lamps, in the bake.
@@ -126,6 +127,7 @@ struct Settings {
     // Experimental effects, each separately switchable.
     // F4's combined choices; fitGame sets the switches below them from these.
     int deaths=4; // Deaths: 0 the game's frames, 1 varied, 2 procedural falls, 3 ragdolls, 4 ragdolls Hollywood (flying, punch, spins).
+    int fallStyle=0; // With deaths 2 or more: 0 by the hit, else the fall as the deathFalls codes (2 legs, 3 chest, 4 head, 5 from the side, 6 toward the player). -deathfalls still wins.
     int hitReactions=1; // Hit reactions: death reactions and hit flinches.
     int mode=1; // Gameplay (F4 Game, Mode): 0 normal (the derived look), 1 authored episodes, 2 physically accurate Phobos; sets authored and phobos.
     int bloodLevel=2; // Blood: 0 off, 1 splats and pools, 2 full (spray, shine).

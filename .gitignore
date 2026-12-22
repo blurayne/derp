@@ -18,6 +18,10 @@
 *.pk3
 *.zip
 
+# Voxel pack (KVX models, installed by scripts/install-voxels.py): licensed, never committed
+/voxels/
+*.kvx
+
 # Runtime files written by the game
 *.cfg
 *.dsg

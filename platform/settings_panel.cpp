@@ -284,7 +284,9 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "as software Quake did, instead of shimmering. Crisp pixels stay vanilla.",
                         [](const Settings &d){return d.filter!=0;}),
                     choice("sprite_filter","Sprites",&s.spriteFilter,{"Crisp pixels","Soft (bilinear)"},{0,1},
-                        "Crisp keeps the artwork's pixels square; soft blends them smoothly.")}},
+                        "Crisp keeps the artwork's pixels square; soft blends them smoothly."),
+                    check("voxels","Voxel models",&s.voxels,
+                        "Draw things that have a voxel model as 3D models instead of flat sprites. Install the models with scripts/install-voxels.py; things without one stay sprites.")}},
                 {"Surface detail",{
                     check("surface_detail","Bump detail and metal gloss",&s.detail,
                         "Bump detail and metal gloss derived from the WAD artwork; affects dynamic lights, and static ones with bake-only lights."),
@@ -480,6 +482,10 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "Hollywood: shots punch harder and spin the body as struck, and explosions send it flying off walls and "
                         "columns, gibs included; each thrown body keeps track of twice the floor around it, so big blasts cost more "
                         "CPU, and the Arch-vile raises the game's corpse where the monster died, not where its body landed. Drawing only."),
+                    choice("fall_style","Fall style",&s.fallStyle,{"By the hit","Legs swept","Chest blast","Head shot","Hit from the side","Toward the player"},{0,2,3,4,5,6},
+                        "Which way monsters fall when Deaths is Procedural falls or a ragdoll: by the hit, or always one of the falls chosen here. "
+                        "Hit from the side and toward the player use the nearest fall. Only with Deaths at 2 or more.",
+                        [](const Settings &d){return d.deaths>=2;}),
                     check("hit_reactions","Hit reactions",&s.hitReactions,
                         "Monsters lean with the push of every hit and spring back, and dying ones jolt with the killing blow over the "
                         "game's own death frames: thrown back by high hits, legs knocked out by low ones, crumpling under the chainsaw. "

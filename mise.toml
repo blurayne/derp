@@ -1,0 +1,12 @@
+[tasks.build]
+description = "Build play-derp and derp-heretic in a container into dist/"
+run = "docker build -f Containerfile --output type=local,dest=dist ."
+
+[tasks.flatpak]
+description = "Build the DERP Flatpak and install it for the current user"
+depends = ["build"]
+run = "flatpak/build-flatpak.sh"
+
+[tasks.voxels]
+description = "Install the KVX voxel pack from ~/Downloads (or: mise run voxels -- <pack>)"
+run = "python3 scripts/install-voxels.py"

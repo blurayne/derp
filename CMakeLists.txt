@@ -294,6 +294,7 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/ragdoll.cpp
         platform/scene3d/ragdoll_body.cpp
         platform/scene3d/ragdoll_test.cpp
+        platform/scene3d/voxels.cpp
         platform/scene3d/wounds.cpp
         platform/scene3d/carried.cpp
         platform/scene3d/book_view.cpp
