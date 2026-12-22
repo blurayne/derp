@@ -1,6 +1,7 @@
 /* The visible world each frame: leaf visibility, walls, flats and things
    batched per texture. */
 #include "internal.h"
+#include "voxel_card.h"
 
 namespace doom3d {
 void quad(std::vector<Vertex> &out,Vertex a,Vertex b,Vertex c,Vertex d) {
@@ -680,8 +681,12 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
     if(posed)z+=pose.lift;
     // Ragdolls cast from their current card below, after its image has been drawn.
     bool ragdoll=death.ragdoll!=nullptr;
-    if(!self&&!ragdoll&&!figure)addEnemyShadow(*thing,image,lump,flipped(rotation),x,y,z,camera);
-    if(!self&&!ragdoll&&beam&&!(thing->flags&(MF_MISSILE|MF_NOBLOCKMAP|MF_SPECIAL))&&(thing->flags&(MF_SOLID|MF_SHOOTABLE))&&!(death.frame&FF_FULLBRIGHT))
+    // A voxel model (voxels.h) draws as a card of its own, like a ragdoll: lit, shadowed and mirrored the same, but cast from the card.
+    // The sprite is still what the liquid sink, the floor overhang and the baked decoration shadows measure.
+    const doom3d::VoxelModel *voxel=nullptr;
+    if(settings.voxels&&!ragdoll&&!death.fall.active&&spilled==BLOOD_RED&&!Game_ThingAsleep(thing)) {doom3d::loadVoxels();voxel=doom3d::voxelFor(death.sprite,death.frame);}
+    if(!self&&!ragdoll&&!voxel&&!figure)addEnemyShadow(*thing,image,lump,flipped(rotation),x,y,z,camera);
+    if(!self&&!ragdoll&&!voxel&&beam&&!(thing->flags&(MF_MISSILE|MF_NOBLOCKMAP|MF_SPECIAL))&&(thing->flags&(MF_SOLID|MF_SHOOTABLE))&&!(death.frame&FF_FULLBRIGHT))
         casters.push_back({thing,&image,lump,flipped(rotation),x,y,z,std::hypot(x-camera.eye[0],y-camera.eye[1])});
     std::array<float,3> pulse={},beamLight={};ShadowLight shadowLight={};
     float strongest=dynamicThingLight(thing,x,y,z,pulse,beamLight,shadowLight);
@@ -691,7 +696,7 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
     auto baked=bakedLightAt(x,y,z+units(thing->height)*0.5f,&sectors[i],&statics);
     ShadowLight fixedLight;
     if(staticShadow(statics,z,fixedLight)&&fixedLight.strength>strongest) {strongest=fixedLight.strength;shadowLight=fixedLight;}
-    if(!self&&!ragdoll&&!figure&&strongest>0.025f) addEnemyShadow(*thing,image,lump,flipped(rotation),x,y,z,camera,&shadowLight);
+    if(!self&&!ragdoll&&!voxel&&!figure&&strongest>0.025f) addEnemyShadow(*thing,image,lump,flipped(rotation),x,y,z,camera,&shadowLight);
     float light=lighting(&sectors[i],death.frame&FF_FULLBRIGHT); unsigned mode=MODE_SPRITE|(thing->flags&MF_SHADOW?MODE_FUZZ:0);
     // Per-pixel lighting from silhouette normals (flipped with a mirrored frame, below).
     if(settings.detail&&!(death.frame&FF_FULLBRIGHT))mode|=MODE_RELIT;
@@ -735,7 +740,7 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
     bool asleep=Game_ThingAsleep(thing)!=0;
     int bleed=bloodTint(thing);   // wound rims in the monster's own blood
     // The quad for one view: that view's frame, facing along its right.
-    auto emit=[&](std::map<int,std::vector<Vertex>> &out,unsigned seen,float rx,float ry,bool collar) {
+    auto emit=[&](std::map<int,std::vector<Vertex>> &out,unsigned seen,float rx,float ry,bool collar,const float *eye) {
         int lump=firstspritelump+sf.lump[seen];
         Image &image=asleep?sleepingImage(lump):spilled!=BLOOD_RED?bloodSpriteImage(lump,spilled):lumpImage(lump,false);
         float left=-(float)image.left,right=left+image.width,top=z+image.top,bottom=top-image.height;
@@ -768,14 +773,28 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
                 if(soft)batch[n].sunU=std::clamp(image.width*0.5f,8.0f,64.0f);
             }
         };
-        RagdollCard card;
-        if(ragdoll) {
-            // A ragdoll: its virtual camera's picture on an upright card (ragdoll.cpp), already mirrored.
-            if(ragdollCard(*death.ragdoll,fraction,sink,camera.eye,cut,card,bleed)) {
+        RagdollCard card;bool carded=false;
+        if(ragdoll)carded=ragdollCard(*death.ragdoll,fraction,sink,eye,cut,card,bleed);   // its virtual camera's picture on an upright card (ragdoll.cpp), already mirrored
+        else if(voxel) {
+            // A voxel model: the card seen from this eye, turned by how the thing faces it and, for a spinner, by the tics (a pose's
+            // strips, bodyQuads and woundedQuads, are not bent: the card is drawn whole). Its middle stands on the pivot at the floor.
+            float dx=x-eye[0],dy=y-eye[1];
+            angle_t seenFrom=(angle_t)(int64_t)(atan2(dy,dx)*(4294967296.0/(2*doomPi)));
+            int spin=voxel->spin?voxel->spin:(thing->flags&MF_DROPPED)?voxel->droppedSpin:voxel->placedSpin;
+            angle_t turn=(angle_t)(int64_t)std::llround((double)spin*((double)leveltime+fraction)*(4294967296.0/360));
+            float pitch=std::clamp(std::atan2(eye[2]-z,std::max(std::hypot(dx,dy),1.0f))*180/doomPi,0.0f,30.0f);
+            card=doom3d::voxelCard(*voxel,death.facing-seenFrom+turn,pitch,death.mirror);
+            card.x=x;card.y=y;card.top+=z-sink;carded=true;
+        }
+        if(ragdoll||voxel) {
+            if(carded) {
                 auto &batch=out[card.key];size_t from=batch.size();unsigned cm=m&~MODE_FLIPPED;
-                float l=-card.half*swellWide,r=card.half*swellWide,b=card.top-card.size,t=b+card.size*swellTall,s=(float)card.size;
+                if(voxel)cm&=~MODE_GLOWING_EYES;   // the eyes sit where the sprite's are
+                float tall=card.world>0?card.world:(float)card.size;
+                float l=-card.half*swellWide,r=card.half*swellWide,b=card.top-tall,t=b+tall*swellTall,s=(float)card.size;
                 quad(batch,{card.x+rx*l,card.y+ry*l,t,0,0,light,cm},{card.x+rx*r,card.y+ry*r,t,s,0,light,cm},
                      {card.x+rx*r,card.y+ry*r,b,s,s,light,cm},{card.x+rx*l,card.y+ry*l,b,0,s,light,cm});
+                if(tumbling&&voxel)tumbleQuads(batch,from,x,y,z-sink+units(thing->height)/2,rx,ry,tumbleUp);
                 finish(batch,from);
                 if(collar) {
                     const Image &shadow=images.at(card.key);
@@ -799,8 +818,8 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
         finish(vertices,first);
     };
     float acrossX,acrossY;cardAcross(camera,acrossX,acrossY);
-    if(!self)emit(batches,rotation,acrossX,acrossY,!figure);
-    if(mirror)emit(mirrorBatches,rotationFrom(mirror->eye),mirror->right[0],mirror->right[1],false);
+    if(!self)emit(batches,rotation,acrossX,acrossY,!figure,camera.eye);
+    if(mirror)emit(mirrorBatches,rotationFrom(mirror->eye),mirror->right[0],mirror->right[1],false,mirror->eye);
 }
 // The people of the floors above and below (Game_LibraryFigures), so every
 // floor has someone: each drawn as a thing on his floor where it stands on
