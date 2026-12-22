@@ -236,6 +236,13 @@ void loadVoxels() {
     int option=M_CheckParm((char*)"-voxels");
     if(option&&option+1<myargc)dirs.push_back(myargv[option+1]);
     dirs.push_back("voxels");
+#if !defined(_WIN32)&&!defined(__APPLE__)
+    // The shared folder outside any one game's saves, derp/voxels in the XDG data dir. A Flatpak moves XDG_DATA_HOME
+    // into its sandbox and leaves the real one in HOST_XDG_DATA_HOME; the manifest lets it read derp/voxels there.
+    for(const char *name:{"HOST_XDG_DATA_HOME","XDG_DATA_HOME"})
+        if(const char *data=getenv(name))if(*data)dirs.push_back(std::string(data)+"/derp/voxels");
+    if(const char *home=getenv("HOME"))if(*home)dirs.push_back(std::string(home)+"/.local/share/derp/voxels");
+#endif
     if(const char *program=I_ProgramFile("voxels"))dirs.push_back(program);
     for(std::string dir:dirs) {
         while(dir.size()>1&&(dir.back()=='/'||dir.back()=='\\'))dir.pop_back();

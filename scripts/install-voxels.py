@@ -8,7 +8,8 @@ from ~/Downloads. Every *.kvx goes to the destination flattened to lower-case
 basenames, and every VOXELDEF lump or file is written as VOXELDEF.txt (several
 are concatenated). The pack itself is never copied, so nothing is committed.
 
-The default destination is the save folder the game reads voxels from:
+The default destination on Linux is ~/.local/share/derp/voxels (in XDG_DATA_HOME),
+which the game and its Flatpak both read; on Windows and macOS it is the save folder,
 Local Games/DOOM/voxels under the platform's pref dir. --dest overrides it.
 Archives other than zip and pk3 (7z, rar) are not read here: unpack them first
 and pass the folder. The pack is optional; DERP runs without it."""
@@ -24,14 +25,13 @@ ARCHIVES = ('.pk3', '.zip', '.7z', '.rar')
 
 
 def default_dest():
-    """The voxels folder under the game's save folder (SDL_GetPrefPath("Local Games", "DOOM"))."""
+    """On Linux the shared derp/voxels in the XDG data dir, which the Flatpak can read too; elsewhere the voxels
+    folder under the game's save folder (SDL_GetPrefPath("Local Games", "DOOM"))."""
     if sys.platform == 'win32':
-        base = pathlib.Path(os.environ.get('APPDATA', str(pathlib.Path.home())))
-    elif sys.platform == 'darwin':
-        base = pathlib.Path.home() / 'Library' / 'Application Support'
-    else:
-        base = pathlib.Path(os.environ.get('XDG_DATA_HOME') or pathlib.Path.home() / '.local' / 'share')
-    return base / 'Local Games' / 'DOOM' / 'voxels'
+        return pathlib.Path(os.environ.get('APPDATA', str(pathlib.Path.home()))) / 'Local Games' / 'DOOM' / 'voxels'
+    if sys.platform == 'darwin':
+        return pathlib.Path.home() / 'Library' / 'Application Support' / 'Local Games' / 'DOOM' / 'voxels'
+    return pathlib.Path(os.environ.get('XDG_DATA_HOME') or pathlib.Path.home() / '.local' / 'share') / 'derp' / 'voxels'
 
 
 def newest_pack():

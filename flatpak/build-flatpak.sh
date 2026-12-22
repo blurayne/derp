@@ -30,7 +30,8 @@ flatpak build-finish "$APP" \
     --socket=x11 \
     --socket=wayland \
     --socket=pulseaudio \
-    --device=dri
+    --device=dri \
+    --filesystem=xdg-data/derp/voxels:ro
 
 flatpak build-export "$OUT/repo" "$APP"
 flatpak build-bundle "$OUT/repo" "$OUT/DERP.flatpak" "$APP_ID"
