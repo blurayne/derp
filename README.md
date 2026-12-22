@@ -67,7 +67,9 @@ settings panel with **F4**.
 - **Classic renderer:** the original 320×200 software view is one keypress
   away.
 - **No asset pack:** the WAD's own textures, flats, sprites and palettes are
-  the source material, and there are no added sound files either.
+  the source material, and there are no added sound files either. The one
+  optional extra is a voxel pack you download yourself. See
+  [Voxel models](#voxel-models).
 - **Compatibility:** vanilla and limit-removing maps, including DEHACKED
   patches.
 - **For mappers:** a `DERPINFO` lump sets a map's weather, wind and sun, a
@@ -80,7 +82,7 @@ settings panel with **F4**.
   in vacuum, at 1/1700 g. Optional. See [Phobos](#phobos) below.
 - **Episode 0.5:** [SCP_7179_B](#episode-05-scp_7179_b).
 - **Not supported:** Boom, MBF21 and GZDoom maps, Hexen, DOOM 64, slopes,
-  3D floors, model packs, ray tracing and multiplayer.
+  3D floors, ray tracing and multiplayer.
 - **Window glass:** windows found in the map get glass that reflects the room
   and shatters when something goes through it.
 - **Lights can be shot out:** lamps and screens break when shot or caught in a
@@ -911,8 +913,8 @@ random table, so demos stay in sync.
   artwork the joints are found in the drawing itself, by following the two
   legs up from the floor to where they meet. Every texel is then drawn as its
   own small quad moved by the rig, bending smoothly over a few rows at each
-  joint, so the body stays in one piece and the pixels stay sharp. The hit
-  chooses the fall:
+  joint, so the body stays in one piece and the pixels stay sharp. With Fall
+  style on By the hit, the hit chooses the fall:
   - A low or weak hit **sweeps the legs**. The knee on the hit's side gives,
     the pelvis drops, and the torso balances, then goes over, toward the
     weapon or away from it. The fall is simulated for each kill from the
@@ -938,9 +940,13 @@ helped inform these experiments. Nothing here is learned, though: the rigs
 are placed by hand or found by a fixed rule.
 
 All of it is drawing only. Hitboxes, damage, where the corpse lies and what
-monsters see are as in vanilla. Each piece has its own switch in F4's
-**Combat** section, and **Procedural falls** also offers each fall on its
-own, for judging them one at a time.
+monsters see are as in vanilla. **Deaths** is one choice in F4's **Combat**
+section: Classic, Varied, Procedural falls, Ragdolls, or Ragdolls, Hollywood.
+Its default is Ragdolls, Hollywood. **Fall style** sets which way a procedural
+fall or a ragdoll goes down: by the hit (the default), legs swept, chest
+blast, head shot, hit from the side, or toward the player. The last two use
+the nearest fall. It is greyed out until Deaths is Procedural falls or higher,
+so each fall can be judged on its own.
 
 See [`platform/scene3d/body_motion.cpp`](platform/scene3d/body_motion.cpp),
 [`platform/scene3d/death_director.cpp`](platform/scene3d/death_director.cpp),
@@ -950,7 +956,7 @@ See [`platform/scene3d/body_motion.cpp`](platform/scene3d/body_motion.cpp),
 
 ### Ragdolls are drawn back into sprites
 
-**Ragdoll falls** goes further than bending the drawing: the monster falls
+The **Ragdolls** deaths go further than bending the drawing: the monster falls
 as a body in 3D, and a camera of its own draws it back into a Doom sprite.
 
 - **A body from the drawing.** The rigged pain drawing is raised into a
@@ -977,15 +983,15 @@ as a body in 3D, and a camera of its own draws it back into a Doom sprite.
   is lit like any sprite. Once the body lies still, its last picture is
   baked into a plain corpse sprite.
 
-With **Shot deaths on strings**, two ragdolls in three killed by a blast to
+Under both Ragdolls deaths, two ragdolls in three killed by a blast to
 the chest from the front play the death their drawings show instead: the
 chest is yanked back as if on a stunt wire, the legs give way and the body
 sits back and lands hips first, then the back, the head last. Only hand
 rigs that fit it (the zombieman) do this.
 
 As with the other deaths it is drawing only: where the corpse lies, its
-hitbox and the game's timing are vanilla. F4 → Combat → **Ragdoll falls**
-(off by default; it needs **Varied deaths**).
+hitbox and the game's timing are vanilla. F4 → Combat → **Deaths** →
+**Ragdolls** or **Ragdolls, Hollywood**.
 
 The ragdoll was worked out in the lab first. `death_hull.py` tried carving a
 hidden 3D puppet out of the eight walk rotations, `death_relief.py` the
@@ -993,8 +999,8 @@ relief body, `death_ragdoll.py` the skeleton and its falls,
 `death_impostor.py` how to flatten the body back into 2D, and
 `ragdoll_settle.py` how bodies come to rest. `voxel_reference.py` and
 `voxel_relief.py` check the depth guess against an artist's voxel models of
-the monsters. The models are only a reference: they are read from a local
-folder and never shipped. `ragdoll_arena.py` builds small test maps (open
+the monsters. The game now draws those models too; see
+[Voxel models](#voxel-models). `ragdoll_arena.py` builds small test maps (open
 floor, stairs, ledges, a wall behind, clutter) out of plain geometry, plays
 scripted kills in them and saves the falls as a contact sheet. Its
 `showcase` mode shoots a row of monsters, lets them lie, stands them up and
@@ -1019,6 +1025,16 @@ palette, including lighting, fog and bloom.
 
 Animated walls and flats crossfade between their frames. Doors, lifts, sprites
 and the camera are interpolated between DOOM's 35 Hz game tics.
+
+## Voxel models
+
+DERP can draw monsters, items and decorations as 3D voxel models (KVX) instead of sprites. The models come from the Doom Voxel Project. They are not part of DERP and are never shipped with it. Anything without a model stays a sprite.
+
+Download the Doom Voxel Project pack from [moddb.com/mods/doom-voxel-project](https://www.moddb.com/mods/doom-voxel-project) in a browser, since the site doesn't allow scripted downloads. Then run `python3 scripts/install-voxels.py` (or `mise run voxels`). With no path it takes the newest pack in `~/Downloads`; give it a path to use another file. The script unpacks the models into the game's voxels folder and prints where that is. `--dest` picks a different folder.
+
+Turn the models on and off with **Voxel models** in F4. They are on by default and have no effect until a pack is installed. The game looks for the models in the folder given by `-voxels <dir>`, then in a `voxels` folder next to the program, then in the save folder. `-voxeltest` saves a PNG contact sheet of every loaded model at eight angles, so you can check that each one faces the right way and stands on the floor.
+
+Every Deaths choice works with the models: the game's own death frames, the procedural falls and both ragdolls draw the model in place of the sprite, and **Fall style** applies to them too. The software renderer and Heretic keep sprites.
 
 ## How the sound works
 
