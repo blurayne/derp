@@ -295,6 +295,7 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/ragdoll_body.cpp
         platform/scene3d/ragdoll_test.cpp
         platform/scene3d/voxels.cpp
+        platform/scene3d/voxel_card.cpp
         platform/scene3d/wounds.cpp
         platform/scene3d/carried.cpp
         platform/scene3d/book_view.cpp
@@ -580,6 +581,10 @@ if(DOOM_BUILD_SDL)
             endif()
             add_test(NAME wound-hit-placement COMMAND doom-wounds-tests)
         endif()
+        # KVX and VOXELDEF readers on a tiny model built in memory (no engine state, so no render option needed).
+        add_executable(doom-voxel-kvx-tests tests/voxel_kvx.cpp)
+        target_compile_features(doom-voxel-kvx-tests PRIVATE cxx_std_17)
+        add_test(NAME voxel-kvx-loader COMMAND doom-voxel-kvx-tests)
     endif()
     if(BUILD_TESTING AND DOOM_GAME_DATA)
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/smoke-data")

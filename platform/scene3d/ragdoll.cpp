@@ -937,6 +937,14 @@ bool startRagdoll(const mobj_t &thing,float dx,float dy,float speed,float side,f
     // shot, and the body, its support gone, falls by its own weight (buckled, it sank in place and
     // toppled over 10 tics, a collapse).
     int kind=headshot?FALL_HEAD:high<-0.2f&&speed>=sweepFrom?FALL_SWEEP:high<-0.2f||speed<1.0f?FALL_LEGS:std::abs(side)>0.5f?FALL_SIDE:FALL_CHEST;
+    // F4's Fall style picks the fall instead of the hit; Toward the player is the chest blast pushed back at the shooter.
+    switch(settings.fallStyle) {
+    case 2:kind=FALL_LEGS;break;
+    case 3:kind=FALL_CHEST;break;
+    case 4:kind=FALL_HEAD;break;
+    case 5:kind=FALL_SIDE;break;
+    case 6:kind=FALL_CHEST;tx=-tx;ty=-ty;break;
+    }
     float force=std::clamp(speed/6,0.6f,1.4f),blow=std::clamp(speed/3.5f,0.8f,1.6f);   // blow: 1 at a shotgun kill
     if(M_CheckParm((char*)"-ragdolllog"))fprintf(stderr,"ragdollstart tic %d speed %.2f kind %d punch %d blast %d slide %.2f\n",leveltime,speed,kind,punch,blast,std::hypot(units(thing.momx),units(thing.momy)));
     bool leftHit=side>0;                         // side: positive on the shooter's left, the body's -x

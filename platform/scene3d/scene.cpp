@@ -2,6 +2,7 @@
    (prepareFrame), plus the backend-independent I_Render3D calls. */
 #include "internal.h"
 #include "voxels.h"
+#include "voxel_card.h"
 #include "../rooms.h"
 #include "../shaders/feature_flags.h"
 extern "C" {
@@ -218,7 +219,7 @@ static void startLevel() {
     buildShore();
     layoutBake();
     findDoors();
-    loadVoxels();
+    loadVoxels();voxelTest();
     prepareFalls();
     prepareRagdolls();
     levelSerial=r_levelserial;

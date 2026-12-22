@@ -384,6 +384,7 @@ bool startFall(const mobj_t &thing,float speed,float high,float side,float hitZ,
     // (once F4 choices; F4's Deaths only turns the falls on by the hit).
     int choice=settings.deathFalls,forced=M_CheckParm((char*)"-deathfalls");
     if(forced&&forced+1<myargc)choice=atoi(myargv[forced+1]);
+    else if(settings.fallStyle)choice=settings.fallStyle==5||settings.fallStyle==6?2:settings.fallStyle;   // from the side, toward the player: the nearest 2D fall
     if(choice==2)fall.kind=FALL_LEGS;
     else if(choice==3)fall.kind=FALL_CHEST;
     else if(choice==4)fall.kind=FALL_HEAD;

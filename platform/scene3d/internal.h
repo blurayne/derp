@@ -694,7 +694,7 @@ void ragdollTestTic();    // ragdoll_test.cpp: -ragdolltest's scripted kills, ea
 // key: the picture's image; centred at (x, y), top at top, half wide, size square.
 // The doll flies in the world from where it died, not with the thing: fraction is the frame's
 // share of the tic, sink how far the thing sinks into a liquid.
-struct RagdollCard { int key;float x,y,top,half;int size;int u0,v0,u1,v1; }; // opaque texel bounds, upper limits exclusive
+struct RagdollCard { int key;float x,y,top,half;int size;int u0,v0,u1,v1;float world=0; }; // opaque texel bounds, upper limits exclusive
 bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,const std::vector<byte> *holes,RagdollCard &card,int tint=BLOOD_RED);
 // Where the body is drawn (its card's middle) and the floor it died on: its light and liquid are found
 // there. True once it is down (a body in the air doesn't sink into the liquid under it).
