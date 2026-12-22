@@ -5,6 +5,7 @@
 #include "internal.h"
 #include <memory>
 #include "../death_joints.h"
+#include "voxel_card.h"
 
 namespace doom3d {
 // Two falls, from the death lab (tests/death_pose.py), on the rigged
@@ -443,8 +444,46 @@ bool startFall(const mobj_t &thing,float speed,float high,float side,float hitZ,
     falls[&thing]=fall;
     return true;
 }
-void forgetFall(const mobj_t *thing) {falls.erase(thing);}
-void fallsShutdown() {falls.clear();}
+// A falling thing's voxel model, bent as its drawing is: each voxel's model x (across) and z (up) go through the same
+// field as a texel's u and h (the pivot standing for the sprite's origin: the floor under the middle), its depth y kept.
+// The pose's card is the thing's own, redrawn each call, and freed when the fall is forgotten. Front view, like the sprites:
+// a facing of half a turn shows the model's front.
+static std::unordered_map<const mobj_t*,int> voxelKeys;
+static void dropVoxelKey(const mobj_t *thing) {
+    auto found=voxelKeys.find(thing);
+    if(found==voxelKeys.end())return;
+    voxelDropKey(found->second);voxelKeys.erase(found);
+}
+RagdollCard fallVoxelCard(const mobj_t &thing,const VoxelModel &model,const FallPose &pose,float pitch,bool mirror) {
+    const angle_t front=ANG180;
+    if(!pose.rig) {   // a drawing set down: the card as it stands, lifted (not pressed flat)
+        RagdollCard card=voxelCard(model,front,pitch,mirror);
+        card.top+=pose.lift;
+        return card;
+    }
+    const FallRig &rig=*pose.rig;
+    Field field(rig,pose);
+    float s=model.scale>0?model.scale:1;
+    VoxelPose bent;bent.positions.resize(model.voxels.size());
+    std::vector<Pt> moved(model.voxels.size());
+    float low=1e9f,drawnLow=1e9f;
+    for(size_t n=0;n<model.voxels.size();++n) {
+        const Voxel &v=model.voxels[n];
+        Pt at={(v.x+0.5f-model.px)*s,(model.pz-v.z-0.5f)*s};   // units right of the origin, above the feet
+        int c=(int)std::floor(at.x)+rig.left,r=rig.top-(int)std::ceil(at.y);
+        bool carried=c>=0&&c<rig.width&&r>=0&&r<rig.height&&rig.carried[(size_t)r*rig.width+c];
+        moved[n]=field.at(at,at.x<rig.data->split?0:1,carried);
+        low=std::min(low,moved[n].y-s/2);drawnLow=std::min(drawnLow,at.y-s/2);
+        bent.positions[n].y=(v.y+0.5f-model.py)*s;
+    }
+    float lift=std::max(0.0f,std::min(0.0f,drawnLow)-low);   // as posedTexels: the bend must not take it below the floor
+    for(size_t n=0;n<moved.size();++n) {bent.positions[n].x=moved[n].x;bent.positions[n].z=moved[n].y+lift;}
+    int &key=voxelKeys[&thing];
+    if(!key)key=voxelNewKey();
+    return voxelCard(model,front,pitch,mirror,&bent,key);
+}
+void forgetFall(const mobj_t *thing) {falls.erase(thing);dropVoxelKey(thing);}
+void fallsShutdown() {falls.clear();for(auto &k:voxelKeys)voxelDropKey(k.second);voxelKeys.clear();}
 bool rigJoints(int lump,RigJoints &out) {
     const FallRig *rig=rigFor(lump);
     if(!rig)return false;

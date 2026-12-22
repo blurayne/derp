@@ -8,6 +8,7 @@
    corner carries the weights of the parts it follows. From the lab:
    tests/death_relief.py (mesh, weights, side_profile). */
 #include "ragdoll.h"
+#include <map>
 #include <memory>
 
 namespace doom3d {
@@ -125,7 +126,29 @@ static std::vector<byte> backColours(const std::vector<byte> &pixels,int w,int h
 }
 
 static std::unordered_map<int,std::unique_ptr<Relief>> reliefs;   // by lump, null where none
-void reliefsShutdown() {reliefs.clear();}
+static std::map<std::pair<const Relief*,const VoxelModel*>,std::unique_ptr<VoxelSkin>> skins;
+void reliefsShutdown() {skins.clear();reliefs.clear();}
+
+// A voxel model on a relief's skeleton, each voxel weighed as a relief corner is at its rest place on the
+// standing skeleton. The model's axes are the body's (as tests/voxel_reference.py placed with no turn:
+// x right, y away from the viewer, z up from the pivot, which stands on the thing's origin).
+const VoxelSkin *voxelSkinFor(const Relief &body,const VoxelModel &model) {
+    auto &slot=skins[{&body,&model}];
+    if(slot)return slot.get();
+    slot=std::make_unique<VoxelSkin>();
+    Joints joints={body.rest[P_HIP_L].z,body.rest[P_SPINE].z,body.rest[P_NECK].z,{body.rest[P_KNEE_L].z,body.rest[P_KNEE_R].z},body.split};
+    float s=model.scale>0?model.scale:1,turn=model.angleOffset*doomPi/180,c=std::cos(turn),sn=std::sin(turn);
+    slot->corners.resize(model.voxels.size());
+    for(size_t i=0;i<model.voxels.size();++i) {
+        const Voxel &v=model.voxels[i];
+        ReliefCorner &rc=slot->corners[i];
+        rc.p=voxelTurned({(v.x+0.5f-model.px)*s,(v.y+0.5f-model.py)*s,(model.pz-v.z-0.5f)*s},c,sn);
+        weigh(joints,rc.p,false,rc);
+    }
+    int size=(int)std::ceil(std::sqrt((float)model.xs*model.xs+(float)model.ys*model.ys+(float)model.zs*model.zs)*s)+8;
+    slot->cardSize=(size+3)&~3;
+    return slot.get();
+}
 const Relief *reliefFor(int lump,int sideLump,bool sideFlip,int backLump,bool backFlip) {
     if(lump<0)return nullptr;
     auto found=reliefs.find(lump);
@@ -182,6 +205,7 @@ const Relief *reliefFor(int lump,int sideLump,bool sideFlip,int backLump,bool ba
     rest[P_KNEE_L]={rig.knee[0][0],0,rig.knee[0][1]};rest[P_KNEE_R]={rig.knee[1][0],0,rig.knee[1][1]};
     rest[P_ANK_L]={rig.ankle[0][0],0,rig.ankle[0][1]};rest[P_ANK_R]={rig.ankle[1][0],0,rig.ankle[1][1]};
     Joints joints={hip,chest,neck,{rig.knee[0][1],rig.knee[1][1]},rig.split};
+    relief->split=rig.split;
     // Corners: each the mean of the four texels around it (empty ones 0), so the outline sits half raised.
     auto cornerHeight=[&](const std::vector<float> &heights,int c,int r) {
         float sum=0;

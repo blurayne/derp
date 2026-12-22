@@ -244,6 +244,8 @@ struct Ragdoll {
     int wallAt=-1;                                  // the tic it first touched a wall (shareOf)
     V3 shouldersWas{};                              // the shoulder line last tic (the test log's twist)
     mutable std::vector<V3> posed;mutable int posedAt=-1;
+    mutable std::vector<V3> posedVoxels;mutable int posedVoxelsAt=-1;   // a voxel model's voxels in the pose shown (posedVoxelPoints)
+    mutable int cardSide=0;                             // the card's picture side as last drawn
     mutable int cardKey=0,cardBottom=0,cardLeft=0,cardRight=0,cardFirst=0;mutable uint64_t cardSignature=~0ull;   // the card's picture (ragdollCard)
     mutable float cardMiddle[2]={};                     // where the card stands, in the body's drawn space
     mutable int lastStep=-1;                            // the camera's 45-degree step last drawn
@@ -1376,6 +1378,65 @@ static const std::vector<V3> &posedCorners(const Ragdoll &doll) {
     }
     return doll.posed;
 }
+// A voxel model's voxels in the pose shown (body space), each carried as the corners of a relief are.
+static const std::vector<V3> &posedVoxelPoints(const Ragdoll &doll,const VoxelSkin &skin) {
+    if(doll.posedVoxelsAt!=doll.shownAt||doll.posedVoxels.size()!=skin.corners.size()) {
+        std::array<PartMotion,DOLL_PARTS> motion;partMotions(doll.body->rest,doll.shown,motion);
+        doll.posedVoxels.resize(skin.corners.size());
+        for(size_t i=0;i<skin.corners.size();++i) {
+            const ReliefCorner &c=skin.corners[i];V3 q{};
+            for(int k=0;k<4;++k)if(c.w[k]>0)q=q+carry(motion[c.part[k]],c.p)*c.w[k];
+            doll.posedVoxels[i]=q;
+        }
+        doll.posedVoxelsAt=doll.shownAt;
+    }
+    return doll.posedVoxels;
+}
+// The posed voxels into the card's picture (the camera r right, u up, f forward, aimed at o; side -1 mirrored):
+// each face a surface voxel shows, a parallelogram turned with the part the voxel mostly follows, nearest
+// winning, shaded through COLORMAP by which way it faces (voxel_card.cpp's light). Faces turned away are drawn
+// too, darker and a unit behind, so where the body bends no holes open onto the floor behind it.
+static void splatVoxels(const VoxelModel &m,const VoxelSkin &skin,const std::vector<V3> &posed,const std::array<PartMotion,DOLL_PARTS> &motion,
+                        float side,V3 o,V3 r,V3 u,V3 f,int size,const byte *colormap,std::vector<float> &depth,std::vector<byte> &pixels) {
+    static const V3 normal[6]={{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,1},{0,0,-1}};   // FACE_NEG_X .. FACE_POS_Z (-z is up)
+    static const int across[6][2]={{1,2},{1,2},{0,2},{0,2},{0,1},{0,1}};
+    float s=m.scale>0?m.scale:1,half=size/2.0f,turn=m.angleOffset*doomPi/180,ct=std::cos(turn),st=std::sin(turn);
+    V3 light=unit(V3{-0.35f,0.8f,-0.5f});
+    for(size_t i=0;i<m.voxels.size();++i) {
+        const Voxel &v=m.voxels[i];
+        const PartMotion &k=motion[skin.corners[i].part[0]];
+        V3 c{side*posed[i].x-o.x,posed[i].y-o.y,posed[i].z-o.z};
+        auto way=[&](V3 a) {   // a model vector turned, carried by the part, mirrored
+            V3 w=voxelTurned(a,ct,st);
+            return V3{side*(k.m[0][0]*w.x+k.m[0][1]*w.y+k.m[0][2]*w.z),k.m[1][0]*w.x+k.m[1][1]*w.y+k.m[1][2]*w.z,k.m[2][0]*w.x+k.m[2][1]*w.y+k.m[2][2]*w.z};
+        };
+        for(int g=0;g<6;++g) {
+            if(!(v.faces&(1<<g)))continue;
+            V3 n=way(normal[g]),e[2];
+            for(int q=0;q<2;++q) {V3 axis{};(&axis.x)[across[g][q]]=0.5f*s;e[q]=way(axis);}
+            bool away=dot(n,f)>=0;
+            V3 p=c+n*(0.5f*s);
+            V3 nv{dot(n,r),dot(n,u),dot(n,f)};
+            int level=std::clamp((int)std::lround(10-8*dot(nv,light))+(away?6:0),1,31);
+            byte colour=colormap[level*256+v.colour];
+            float cx=half+dot(p,r),cy=half-dot(p,u),pd=dot(p,f)+(away?1.0f:0.0f);
+            float e1x=dot(e[0],r),e1y=-dot(e[0],u),e2x=dot(e[1],r),e2y=-dot(e[1],u),d1=dot(e[0],f),d2=dot(e[1],f);
+            float det=e1x*e2y-e2x*e1y;
+            if(std::abs(det)<1e-3f)continue;
+            float reachX=std::abs(e1x)+std::abs(e2x)+1,reachY=std::abs(e1y)+std::abs(e2y)+1;
+            int x0=std::max(0,(int)std::floor(cx-reachX)),x1=std::min(size-1,(int)std::ceil(cx+reachX));
+            int y0=std::max(0,(int)std::floor(cy-reachY)),y1=std::min(size-1,(int)std::ceil(cy+reachY));
+            for(int j=y0;j<=y1;++j)for(int x=x0;x<=x1;++x) {
+                float dx=x+0.5f-cx,dy=j+0.5f-cy;
+                float a=(dx*e2y-dy*e2x)/det,b=(e1x*dy-e1y*dx)/det;
+                if(std::abs(a)>1.1f||std::abs(b)>1.1f)continue;   // a little wide: neighbours' edges meet without holes
+                float d=pd+a*d1+b*d2;
+                size_t at=(size_t)j*size+x;
+                if(d<depth[at]) {depth[at]=d;pixels[at*2]=colour;pixels[at*2+1]=255;}
+            }
+        }
+    }
+}
 static byte nearestColour(const byte *palette,int r,int g,int b) {
     int best=0,bestDistance=INT_MAX;
     for(int i=0;i<256;++i) {
@@ -1408,8 +1469,14 @@ bool ragdollWhere(const Ragdoll &doll,float fraction,float &x,float &y,float &z)
 }
 bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,const std::vector<byte> *holes,RagdollCard &card,int tint) {
     const Relief &body=*doll.body;
-    if(body.cardSize<=0)return false;
-    int size=body.cardSize;
+    // A voxel model for its pain frame, when voxels are on: skinned to the same skeleton, drawn in place of the relief.
+    const VoxelModel *model=nullptr;const VoxelSkin *skin=nullptr;
+    if(settings.voxels&&doll.state>0&&states[doll.state].sprite>=0) {
+        model=voxelFor(states[doll.state].sprite,states[doll.state].frame);
+        if(model&&!model->voxels.empty())skin=voxelSkinFor(body,*model);
+    }
+    int size=skin?skin->cardSize:body.cardSize;
+    if(size<=0)return false;
     // Drawn space: the body's own, mirrored when it is drawn mirrored (the world is x + ax*m.x + ay*m.y).
     float side=doll.mirror?-1.0f:1.0f;
     if(smoothDolls()&&!doll.baked&&!doll.resting) {   // between the last two tics' poses, a new picture each frame
@@ -1420,6 +1487,7 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
     V3 upright=unit(doll.shown[P_NECK]-middle(doll.shown[P_HIP_L],doll.shown[P_HIP_R]));
     float lying=std::clamp(1-upright.z,0.0f,1.0f);
     auto found=images.find(doll.cardKey);
+    if(doll.baked&&found!=images.end()&&doll.cardSide)size=doll.cardSide;   // a baked corpse keeps the picture it has
     auto place=[&] {
         card.key=doll.cardKey;card.size=size;card.half=size/2.0f;
         card.u0=doll.cardLeft;card.v0=doll.cardFirst;card.u1=doll.cardRight;card.v1=doll.cardBottom+1;
@@ -1438,7 +1506,8 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
     // A corpse sprite now: the same from every angle, drawn again only when its holes change
     // (shot, or eaten away by nukage rain, craters.cpp).
     if(doll.baked&&doll.cardKey&&found!=images.end()&&wounds==doll.cardWounds)return place();
-    const std::vector<V3> &posed=posedCorners(doll);
+    size=skin?skin->cardSize:body.cardSize;   // not a baked corpse's picture any more
+    const std::vector<V3> &posed=skin?posedVoxelPoints(doll,*skin):posedCorners(doll);
     if(posed.empty())return false;
     // The camera aims at the body's middle, in height too: aimed at its feet, the top of a body
     // still standing reached past the picture (the canvas only spans the body's own size).
@@ -1475,7 +1544,7 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
     doll.cardAzimuth=azimuth;doll.cardAngle=angle;doll.cardTilt=tilt*tiltStep;
 #endif
     V3 fh{std::sin(a),std::cos(a),0},f{fh.x*std::cos(pitch),fh.y*std::cos(pitch),-std::sin(pitch)},r{fh.y,-fh.x,0},u=cross(r,f);
-    uint64_t signature=((uint64_t)(uint32_t)doll.shownAt<<32)^((uint64_t)angle<<20)^((uint64_t)tilt<<14)^((uint64_t)doll.mirror<<8)^((uint64_t)wounds*0x9e3779b97f4a7c15ull);
+    uint64_t signature=((uint64_t)(uint32_t)doll.shownAt<<32)^((uint64_t)angle<<20)^((uint64_t)tilt<<14)^((uint64_t)doll.mirror<<8)^((uint64_t)(skin!=nullptr)<<7)^((uint64_t)wounds*0x9e3779b97f4a7c15ull);
     if((!doll.cardKey||found==images.end()||signature!=doll.cardSignature)&&M_CheckParm((char*)"-ragdolllog")) {
         // Test runs: each new picture's camera angle and the body's own heading in it (degrees).
         float heading=std::atan2(ly,lx)*(180/doomPi);
@@ -1492,7 +1561,11 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
         std::vector<float> depth((size_t)size*size,1e9f);
         std::vector<byte> pixels((size_t)size*size*2,0);
         float half=size/2.0f;
-        for(const ReliefFace &face:body.faces) {
+        if(skin) {
+            std::array<PartMotion,DOLL_PARTS> motion;partMotions(body.rest,doll.shown,motion);
+            splatVoxels(*model,*skin,posed,motion,side,o,r,u,f,size,colormap,depth,pixels);
+        }
+        else for(const ReliefFace &face:body.faces) {
             size_t texel=(size_t)face.r*body.width+face.c;
             byte wound=holes&&texel<holes->size()?(*holes)[texel]:0;
             if(wound==1)continue;                    // shot through
@@ -1530,11 +1603,12 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
         for(int j=0;j<size;++j)for(int i=0;i<size;++i)if(pixels[((size_t)j*size+i)*2+1]) {
             left=std::min(left,i);right=std::max(right,i+1);first=std::min(first,j);bottom=j;
         }
-        doll.cardBottom=bottom<0?size-1:bottom;
+        doll.cardBottom=bottom<0?size-1:bottom;doll.cardSide=size;
         doll.cardLeft=left;doll.cardRight=right;doll.cardFirst=first;
         std::vector<byte> normals=spriteNormals(size,size,pixels.data());
         if(!doll.cardKey)doll.cardKey=cardKeyBase+(++cardSerial&0x0fffffff);
         found=images.find(doll.cardKey);
+        if(found!=images.end()&&found->second.width!=size) {dropCard(doll);found=images.end();}   // voxels switched on or off
         if(found==images.end())found=images.emplace(doll.cardKey,upload(size,size,pixels.data(),0,0,nullptr,normals.data())).first;
         else {
             std::vector<byte> packed((size_t)size*size*4);
@@ -1544,13 +1618,13 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
         }
         doll.cardSignature=signature;doll.cardWounds=wounds;
         // A baked corpse drawn again for its holes: its posed body freed again.
-        if(doll.baked) {doll.posed.clear();doll.posed.shrink_to_fit();doll.posedAt=-1;}
+        if(doll.baked) {doll.posed.clear();doll.posed.shrink_to_fit();doll.posedAt=-1;doll.posedVoxels.clear();doll.posedVoxels.shrink_to_fit();doll.posedVoxelsAt=-1;}
     }
     doll.cardMiddle[0]=o.x;doll.cardMiddle[1]=o.y;
     if(doll.resting&&!doll.baked&&doll.cardSignature==signature) {
         // At rest and drawn in its last pose: from now on a sprite, the doll's posed body freed.
         doll.baked=true;doll.bakedAngle=angle;doll.bakedTilt=tilt;
-        doll.posed.clear();doll.posed.shrink_to_fit();doll.posedAt=-1;
+        doll.posed.clear();doll.posed.shrink_to_fit();doll.posedAt=-1;doll.posedVoxels.clear();doll.posedVoxels.shrink_to_fit();doll.posedVoxelsAt=-1;
     }
     return place();
 }

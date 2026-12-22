@@ -4,6 +4,7 @@
    origin on the floor. Worked out in the lab: tests/death_ragdoll.py. */
 #pragma once
 #include "internal.h"
+#include "voxels.h"
 
 namespace doom3d {
 struct V3 { float x=0,y=0,z=0; };
@@ -39,7 +40,15 @@ struct Relief {
     DollPose rest{};                    // the skeleton as the drawing stands
     bool hasHead=false;float neck=0,headMiddle=0,headWidth=0;
     bool guided=false;                  // its hand rig lets a chest blast play the shot death on strings
+    float split=0;                      // where the legs part (the rig's), for skinning a voxel model
 };
+// A voxel model skinned onto a relief's skeleton: per voxel (index as VoxelModel::voxels) the parts it follows,
+// at its rest place in body space (the model's own axes, x right, y away from the viewer, z up, turned by the
+// model's angleOffset, the pivot on the origin), and the side of the square card the posed model needs.
+struct VoxelSkin { std::vector<ReliefCorner> corners;int cardSize=0; };
+const VoxelSkin *voxelSkinFor(const Relief &body,const VoxelModel &model);
+// A model vector turned by the model's angleOffset, as voxel_card.cpp turns it (about the vertical, forward is -y).
+inline V3 voxelTurned(V3 p,float c,float s) {float a=-p.y,l=p.x;return {a*s+l*c,-(a*c-l*s),p.z};}
 // The relief of a rigged drawing (null without a rig), its depth from the side
 // drawing (sideLump, mirrored when sideFlip; -1: none, a round tube) and its
 // back's colours from the drawing seen from behind (backLump, likewise).

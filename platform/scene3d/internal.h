@@ -672,6 +672,10 @@ void fallQuads(std::vector<Vertex> &out,const Vertex &base,const FallPose &pose,
 struct RigJoints { float hip[2][2],knee[2][2],ankle[2][2],split;bool hasHead,guided;float neck,headMiddle,headWidth;
                    const std::vector<byte> *carried;int width,height,left,top; };
 bool rigJoints(int lump,RigJoints &out);
+// A falling thing's voxel model as a card (voxel_card.h), bent by the pose as fallQuads bends the drawing; card.x, y are 0, top
+// is from the pivot on the floor. Frees its own picture with forgetFall.
+struct VoxelModel;
+RagdollCard fallVoxelCard(const mobj_t &thing,const VoxelModel &model,const FallPose &pose,float pitch,bool mirror);
 
 // ragdoll.cpp
 // A rigged monster's body thrown down as a ragdoll: its pain drawing raised into a relief

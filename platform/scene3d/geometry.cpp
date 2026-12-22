@@ -684,7 +684,7 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
     // A voxel model (voxels.h) draws as a card of its own, like a ragdoll: lit, shadowed and mirrored the same, but cast from the card.
     // The sprite is still what the liquid sink, the floor overhang and the baked decoration shadows measure.
     const doom3d::VoxelModel *voxel=nullptr;
-    if(settings.voxels&&!ragdoll&&!death.fall.active&&spilled==BLOOD_RED&&!Game_ThingAsleep(thing)) {doom3d::loadVoxels();voxel=doom3d::voxelFor(death.sprite,death.frame);}
+    if(settings.voxels&&!ragdoll&&spilled==BLOOD_RED&&!Game_ThingAsleep(thing)) {doom3d::loadVoxels();voxel=doom3d::voxelFor(death.sprite,death.frame);}
     if(!self&&!ragdoll&&!voxel&&!figure)addEnemyShadow(*thing,image,lump,flipped(rotation),x,y,z,camera);
     if(!self&&!ragdoll&&!voxel&&beam&&!(thing->flags&(MF_MISSILE|MF_NOBLOCKMAP|MF_SPECIAL))&&(thing->flags&(MF_SOLID|MF_SHOOTABLE))&&!(death.frame&FF_FULLBRIGHT))
         casters.push_back({thing,&image,lump,flipped(rotation),x,y,z,std::hypot(x-camera.eye[0],y-camera.eye[1])});
@@ -783,7 +783,7 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
             int spin=voxel->spin?voxel->spin:(thing->flags&MF_DROPPED)?voxel->droppedSpin:voxel->placedSpin;
             angle_t turn=(angle_t)(int64_t)std::llround((double)spin*((double)leveltime+fraction)*(4294967296.0/360));
             float pitch=std::clamp(std::atan2(eye[2]-z,std::max(std::hypot(dx,dy),1.0f))*180/doomPi,0.0f,30.0f);
-            card=doom3d::voxelCard(*voxel,death.facing-seenFrom+turn,pitch,death.mirror);
+            card=death.fall.active?fallVoxelCard(*thing,*voxel,death.fall,pitch,death.mirror):doom3d::voxelCard(*voxel,death.facing-seenFrom+turn,pitch,death.mirror);
             card.x=x;card.y=y;card.top+=z-sink;carded=true;
         }
         if(ragdoll||voxel) {
