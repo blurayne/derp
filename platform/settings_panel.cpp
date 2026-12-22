@@ -403,7 +403,8 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "as software Quake did, instead of shimmering. Crisp pixels stay vanilla.",
                         [](const Settings &d){return d.filter!=0;}),
                     choice("sprite_filter","Sprites",&s.spriteFilter,{"Crisp pixels","Soft (bilinear)"},{0,1},
-                        "Crisp keeps the artwork's pixels square; soft blends them smoothly."),
+                        "Crisp keeps the artwork's pixels square; soft blends them smoothly.")}},
+                {"Voxel models",{
                     check("voxels","Voxel models",&s.voxels,
                         "Draw things that have a voxel model as 3D models instead of flat sprites. Install the models with scripts/install-voxels.py; things without one stay sprites."),
                     choice("voxel_style","Voxel style",&s.voxelStyle,
