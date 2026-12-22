@@ -1,4 +1,4 @@
-# Builds DERP for Linux (play-derp and derp-heretic) in a clean container.
+# Builds DERP for Linux (the launcher derp, play-derp and derp-heretic) in a clean container.
 # Extract the binaries with:
 #   docker build -f Containerfile --output type=local,dest=dist .
 # Ubuntu 24.04 (glibc 2.39) keeps the binaries runnable in the org.freedesktop.Platform 24.08 runtime (glibc 2.40).
@@ -24,6 +24,7 @@ RUN cmake -S . -B build/play -DCMAKE_BUILD_TYPE=Release -DDOOM_BUILD_SDL=ON \
 
 FROM scratch AS artifact
 COPY --from=build /src/build/play/play-derp /play-derp
+COPY --from=build /src/build/play/derp /derp
 COPY --from=build /src/build/play/derp-heretic /derp-heretic
 COPY --from=build /src/build/play/soundfonts /soundfonts
 COPY --from=build /src/build/play/play-derp.png /play-derp.png

@@ -15,7 +15,7 @@ rm -rf "$OUT"
 flatpak build-init "$APP" "$APP_ID" org.freedesktop.Sdk org.freedesktop.Platform 24.08
 
 mkdir -p "$BIN/wads"
-install -m755 "$ROOT/dist/play-derp" "$ROOT/dist/derp-heretic" "$BIN/"
+install -m755 "$ROOT/dist/derp" "$ROOT/dist/play-derp" "$ROOT/dist/derp-heretic" "$BIN/"
 cp -r "$ROOT/dist/soundfonts" "$BIN/"
 for wad in doom1.wad doom.wad doomu.wad doom2.wad tnt.wad plutonia.wad heretic1.wad heretic.wad; do
     cp "$WADS_SRC/$wad" "$BIN/wads/"
@@ -25,13 +25,13 @@ install -Dm644 "$ROOT/flatpak/$APP_ID.desktop" "$APP/files/share/applications/$A
 install -Dm644 "$ROOT/platform/icon/derp.png" "$APP/files/share/icons/hicolor/256x256/apps/$APP_ID.png"
 
 flatpak build-finish "$APP" \
-    --command=play-derp \
+    --command=derp \
     --share=ipc \
     --socket=x11 \
     --socket=wayland \
     --socket=pulseaudio \
     --device=dri \
-    --filesystem=xdg-data/derp/voxels:ro
+    --filesystem=xdg-data/derp:ro
 
 flatpak build-export "$OUT/repo" "$APP"
 flatpak build-bundle "$OUT/repo" "$OUT/DERP.flatpak" "$APP_ID"

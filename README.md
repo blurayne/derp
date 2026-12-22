@@ -124,7 +124,7 @@ Freedoom, so it plays straight away.
 Start the launcher: **DERP.exe** on Windows, **derp** on Linux, **Play
 DERP.app** on the Mac. It lists the game WADs it finds in the `wads` folder
 next to it, in `DOOMWADDIR` and `DOOMWADPATH`, and in DOOM and Heretic games
-installed through Steam or GOG. Drop files on its window and each goes where
+installed through Steam or GOG. On Linux it also looks in `~/.local/share/derp/iwad`, which the Flatpak can read too. Drop files on its window and each goes where
 it belongs: game WADs to the games list, custom WADs and `.deh`/`.bex` patches
 to the load list, soundtrack packs to the music, `.sf2` files to the
 SoundFont. Its **Settings** page has the same options as F4. It works with a

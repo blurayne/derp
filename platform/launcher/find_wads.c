@@ -285,6 +285,13 @@ void FindWads(launcher_state *state)
             FindWads_In(state, path, 1);
         }
     }
+    /* DERP's own, beside the voxel models (scripts/install-voxels.py); the
+     * home's path, not XDG_DATA_HOME, which a Flatpak moves into its sandbox. */
+    if (home)
+    {
+        snprintf(path, sizeof(path), "%s.local/share/derp/iwad", home);
+        FindWads_In(state, path, 1);
+    }
 #endif
     /* 6. The folders the player added. */
     for (int i = 0; i < state->folder_count; ++i) FindWads_In(state, state->folders[i], 2);
