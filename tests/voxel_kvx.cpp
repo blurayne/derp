@@ -54,7 +54,7 @@ int main() {
 
     // 2x2x3: cell (0,0) two voxels, (0,1) one, (1,0) empty, (1,1) two in separate slabs.
     std::vector<std::vector<Cell>> cells(2,std::vector<Cell>(2));
-    cells[0][0]={{0,{1,2},FACE_NEG_X|FACE_NEG_Y}};
+    cells[0][0]={{0,{1,2},FACE_NEG_X|FACE_NEG_Y|FACE_NEG_Z|FACE_POS_Z}};
     cells[0][1]={{1,{3},0x3F}};
     cells[1][1]={{0,{4},FACE_NEG_Z},{2,{5},FACE_POS_Z}};
     std::vector<uint8_t> kvx=makeKvx(2,2,3,cells,kvxPal);
@@ -67,8 +67,8 @@ int main() {
     check(std::fabs(m.px-1.0f)<1e-6f&&std::fabs(m.py-2.0f)<1e-6f&&std::fabs(m.pz-1.5f)<1e-6f,"Pivot must be the header values over 256");
     check(m.voxels.size()==5,"Five surface voxels must be stored");
     const Voxel expect[5]={
-        {0,0,0,10,FACE_NEG_X|FACE_NEG_Y},
-        {0,0,1,77,FACE_NEG_X|FACE_NEG_Y},
+        {0,0,0,10,FACE_NEG_X|FACE_NEG_Y|FACE_NEG_Z},   // a slab's top face is its first voxel's, its bottom its last's
+        {0,0,1,77,FACE_NEG_X|FACE_NEG_Y|FACE_POS_Z},
         {0,1,1,200,0x3F},
         {1,1,0,0,FACE_NEG_Z},
         {1,1,2,255,FACE_POS_Z}};
@@ -120,6 +120,16 @@ TROOA, TROOB = "imp.kvx" {
     check(defs[1].sprite=="TROOA"&&defs[1].file=="imp.kvx"&&defs[2].sprite=="TROOB"&&defs[2].file=="imp.kvx","Sprite names must be upper case, one entry each");
     check(defs[1].scale==2.0f&&defs[1].placedSpin==3&&defs[1].droppedSpin==-5&&defs[1].overridePalette,"Per-frame entry keys must parse");
     check(defs[2].scale==2.0f&&defs[2].overridePalette,"Second sprite must share the block");
+
+    // Cheello's pack: extensionless and folder-prefixed files, and semicolon-ended properties from other packs.
+    const char *cheello=R"VD(
+possa = "possa" {}
+megae = "voxels/Mega_Shell.kvx" { PlacedSpin = 15; AngleOffset = 270; }
+)VD";
+    std::vector<VoxelDef> more;
+    check(parseVoxeldef(cheello,more),"Cheello's VOXELDEF must parse");
+    check(more.size()==2&&more[0].sprite=="POSSA"&&more[0].file=="possa.kvx","An extensionless file must name its .kvx");
+    check(more[1].file=="mega_shell.kvx"&&more[1].placedSpin==15&&more[1].angleOffset==270,"A folder-prefixed file and semicolons must parse");
 
     std::printf("voxel-kvx-loader: ok\n");
     return 0;

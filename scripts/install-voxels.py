@@ -13,6 +13,7 @@ Local Games/DOOM/voxels under the platform's pref dir. --dest overrides it.
 Archives other than zip and pk3 (7z, rar) are not read here: unpack them first
 and pass the folder. The pack is optional; DERP runs without it."""
 import argparse
+import io
 import os
 import pathlib
 import sys
@@ -40,7 +41,8 @@ def newest_pack():
 
 
 def collect_zip(path):
-    """(lower-case kvx name, bytes) pairs and VOXELDEF texts from a zip or pk3."""
+    """(lower-case kvx name, bytes) pairs and VOXELDEF texts from a zip or pk3, and from the zips and pk3s
+    inside it (the Zandronum version of Cheello's pack is a pk3 in a zip)."""
     kvx, defs = [], []
     with zipfile.ZipFile(path) as z:
         for info in z.infolist():
@@ -52,6 +54,10 @@ def collect_zip(path):
                 kvx.append((low, z.read(info)))
             elif low.startswith('voxeldef'):
                 defs.append(z.read(info))
+            elif low.endswith(('.pk3', '.zip')):
+                inner_kvx, inner_defs = collect_zip(io.BytesIO(z.read(info)))
+                kvx += inner_kvx
+                defs += inner_defs
     return kvx, defs
 
 

@@ -52,7 +52,10 @@ bool parseKvx(const uint8_t *data,size_t size,const uint8_t playpal[768],VoxelMo
                 if(pos+3>end)return false;
                 int top=data[pos],length=data[pos+1],faces=data[pos+2];
                 if(pos+3+length>end||top+length>zs)return false;
-                for(int k=0;k<length;++k)m.voxels.push_back({(uint8_t)x,(uint8_t)y,(uint8_t)(top+k),remap[data[pos+3+k]],(uint8_t)faces});
+                for(int k=0;k<length;++k) {   // a slab's top and bottom faces are its end voxels' own
+                    int own=faces&~((k>0?FACE_NEG_Z:0)|(k<length-1?FACE_POS_Z:0));
+                    m.voxels.push_back({(uint8_t)x,(uint8_t)y,(uint8_t)(top+k),remap[data[pos+3+k]],(uint8_t)own});
+                }
                 pos+=3+length;
             }
         }
@@ -63,10 +66,11 @@ bool parseKvx(const uint8_t *data,size_t size,const uint8_t playpal[768],VoxelMo
     return true;
 }
 
-// VOXELDEF tokens: words (names, numbers), quoted strings, and the single characters = , { }. // and /* */ comments.
+// VOXELDEF tokens: words (names, numbers), quoted strings, and the single characters = , { }. // and /* */ comments;
+// semicolons separate like spaces (some packs end each property with one, others don't).
 static bool nextToken(const char *&p,std::string &tok,bool &quoted) {
     for(;;) {
-        while(*p&&isspace((unsigned char)*p))++p;
+        while(*p&&(isspace((unsigned char)*p)||*p==';'))++p;
         if(p[0]=='/'&&p[1]=='/'){while(*p&&*p!='\n')++p;continue;}
         if(p[0]=='/'&&p[1]=='*'){p+=2;while(*p&&!(p[0]=='*'&&p[1]=='/'))++p;if(*p)p+=2;continue;}
         break;
@@ -75,7 +79,7 @@ static bool nextToken(const char *&p,std::string &tok,bool &quoted) {
     if(!*p)return false;
     if(*p=='"'){quoted=true;++p;while(*p&&*p!='"')tok+=*p++;if(*p)++p;return true;}
     if(strchr("=,{}",*p)){tok=*p++;return true;}
-    while(*p&&!isspace((unsigned char)*p)&&!strchr("=,{}\"",*p))tok+=*p++;
+    while(*p&&!isspace((unsigned char)*p)&&!strchr("=,{};\"",*p))tok+=*p++;
     return true;
 }
 static std::string upper(std::string s) {for(char &c:s)c=(char)toupper((unsigned char)c);return s;}
@@ -92,6 +96,12 @@ bool parseVoxeldef(const char *text,std::vector<VoxelDef> &out) {
         }
         std::string file;
         if(!nextToken(p,file,quoted)||!quoted){ok=false;continue;}
+        // The file as installed (scripts/install-voxels.py flattens to lower-case names): "voxels/Mega_Shell.kvx" and
+        // GZDoom's extensionless "possa" both name possa.kvx-style files in the voxel folder.
+        size_t slash=file.find_last_of("/\\");
+        if(slash!=std::string::npos)file.erase(0,slash+1);
+        file=lower(file);
+        if(file.find('.')==std::string::npos)file+=".kvx";
         VoxelDef def;def.file=file;
         const char *save=p;
         if(nextToken(p,tok,quoted)&&tok=="{"&&!quoted) {
@@ -99,7 +109,7 @@ bool parseVoxeldef(const char *text,std::vector<VoxelDef> &out) {
                 std::string key=lower(tok);
                 if(key=="overridepalette"){def.overridePalette=true;continue;}
                 const char *before=p;
-                if(!nextToken(p,tok,quoted)||tok!="="){p=before;ok=false;continue;}
+                if(!nextToken(p,tok,quoted)||tok!="="){p=before;continue;}   // a bare flag (UseActorPitch, UseActorRoll): Doom's things neither pitch nor roll
                 if(!nextToken(p,tok,quoted)){ok=false;break;}
                 float v=(float)atof(tok.c_str());
                 if(key=="scale")def.scale=v;
@@ -151,11 +161,21 @@ static int addModel(const std::string &dir,const std::string &file,const VoxelDe
     auto disk=onDisk.find(lower(file));
     if(disk==onDisk.end())return -1;
     std::vector<uint8_t> bytes;
-    VoxelModel m;m.scale=def.scale;m.angleOffset=def.angleOffset;m.spin=def.spin;m.placedSpin=def.placedSpin;m.droppedSpin=def.droppedSpin;m.name=disk->second;
+    // The packs' models face their +y side (Cheello's, checked with -voxeltest), half a turn from the -y front the cards
+    // and the ragdoll skins take: the half turn goes on with the definition's own offset.
+    VoxelModel m;m.scale=def.scale;m.angleOffset=def.angleOffset+180;m.spin=def.spin;m.placedSpin=def.placedSpin;m.droppedSpin=def.droppedSpin;m.name=disk->second;
     if(!readFile(dir+"/"+disk->second,bytes)||!parseKvx(bytes.data(),bytes.size(),playpal,m,def.overridePalette)) {
         fprintf(stderr,"voxels: cannot read %s\n",disk->second.c_str());
         return made[key]=-1;
     }
+    // KVX's x runs the other way from the cards' right (the Cyberdemon's rocket arm, its left, came out on its right):
+    // mirrored across once here, faces and pivot with it, so every user of the model sees it the right way round.
+    for(Voxel &v:m.voxels) {
+        v.x=(uint8_t)(m.xs-1-v.x);
+        uint8_t sides=v.faces&(FACE_NEG_X|FACE_POS_X);
+        v.faces=(uint8_t)((v.faces&~(FACE_NEG_X|FACE_POS_X))|((sides&FACE_NEG_X)?FACE_POS_X:0)|((sides&FACE_POS_X)?FACE_NEG_X:0));
+    }
+    m.px=m.xs-m.px;
     models.push_back(std::move(m));
     return made[key]=(int)models.size()-1;
 }

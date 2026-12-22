@@ -163,12 +163,18 @@ void voxelTest() {
     if(lump<0||W_LumpLength(lump)<768)return;
     const byte *palette=(const byte*)W_CacheLumpNum(lump,PU_CACHE),*colormap=colormapLump();
     std::vector<const VoxelModel*> models;
-    for(int sprite=0;sprite<numsprites&&models.size()<400;++sprite)for(int frame=0;frame<32;++frame) {
+    for(int sprite=0;sprite<numsprites;++sprite)for(int frame=0;frame<32;++frame) {
         const VoxelModel *m=voxelFor(sprite,frame);
         if(m&&std::find(models.begin(),models.end(),m)==models.end())models.push_back(m);
     }
     if(models.empty()) {fprintf(stderr,"voxeltest: no voxel models loaded.\n");return;}
-    const int cell=96,floorRow=76,gap=2;
+    // Each row's model, top down (the sheet has no lettering).
+    if(FILE *names=fopen("voxeltest.txt","w")) {
+        for(size_t row=0;row<models.size();++row)fprintf(names,"%zu %s\n",row,models[row]->name.c_str());
+        fclose(names);
+    }
+    // One pixel a unit (every k-th of a two-a-unit picture), so a Cyberdemon stands whole in its cell.
+    const int cell=120,floorRow=114,gap=2;
     SDL_Surface *sheet=SDL_CreateSurface(8*(cell+gap)+gap,(int)models.size()*(cell+gap)+gap,SDL_PIXELFORMAT_RGBA32);
     if(!sheet)return;
     SDL_FillSurfaceRect(sheet,nullptr,SDL_MapSurfaceRGB(sheet,24,24,28));
@@ -178,11 +184,11 @@ void voxelTest() {
     };
     for(size_t row=0;row<models.size();++row)for(int n=0;n<8;++n) {
         Raster r;raster(*models[row],nullptr,n*doomPi/4+models[row]->angleOffset*doomPi/180,0,false,colormap,r);
-        int ox=gap+n*(cell+gap)+cell/2-(int)r.pivotColumn,oy=gap+(int)row*(cell+gap)+floorRow-(int)std::lround(r.pivotRow);
+        int ox=gap+n*(cell+gap)+cell/2-(int)(r.pivotColumn/r.k),oy=gap+(int)row*(cell+gap)+floorRow-(int)std::lround(r.pivotRow/r.k);
         int minX=gap+n*(cell+gap),minY=gap+(int)row*(cell+gap);
-        for(int j=0;j<r.size;++j)for(int i=0;i<r.size;++i) {
+        for(int j=0;j<r.size;j+=r.k)for(int i=0;i<r.size;i+=r.k) {
             size_t at=((size_t)j*r.size+i)*2;
-            int x=ox+i,y=oy+j;
+            int x=ox+i/r.k,y=oy+j/r.k;
             if(!r.pixels[at+1]||x<minX||x>=minX+cell||y<minY||y>=minY+cell)continue;
             const byte *c=palette+r.pixels[at]*3;
             plot(x,y,c[0],c[1],c[2]);
@@ -191,6 +197,6 @@ void voxelTest() {
         for(int d=-3;d<=3;++d) {plot(px+d,py,255,0,255);plot(px,py+d,255,0,255);}
     }
     bool saved=SDL_SavePNG(sheet,"voxeltest.png");SDL_DestroySurface(sheet);
-    fprintf(stderr,"voxeltest: %d models, 8 facings each: %s (%s).\n",(int)models.size(),"voxeltest.png",saved?"saved":"failed");
+    fprintf(stderr,"voxeltest: %d models, 8 facings each: %s (%s), rows named in voxeltest.txt.\n",(int)models.size(),"voxeltest.png",saved?"saved":"failed");
 }
 }

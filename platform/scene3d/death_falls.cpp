@@ -469,7 +469,7 @@ RagdollCard fallVoxelCard(const mobj_t &thing,const VoxelModel &model,const Fall
     float low=1e9f,drawnLow=1e9f;
     for(size_t n=0;n<model.voxels.size();++n) {
         const Voxel &v=model.voxels[n];
-        Pt at={(v.x+0.5f-model.px)*s,(model.pz-v.z-0.5f)*s};   // units right of the origin, above the feet
+        Pt at={(model.px-v.x-0.5f)*s,(model.pz-v.z-0.5f)*s};   // units right of the origin, above the feet (from the front the model's -x is on the right)
         int c=(int)std::floor(at.x)+rig.left,r=rig.top-(int)std::ceil(at.y);
         bool carried=c>=0&&c<rig.width&&r>=0&&r<rig.height&&rig.carried[(size_t)r*rig.width+c];
         moved[n]=field.at(at,at.x<rig.data->split?0:1,carried);
@@ -477,7 +477,7 @@ RagdollCard fallVoxelCard(const mobj_t &thing,const VoxelModel &model,const Fall
         bent.positions[n].y=(v.y+0.5f-model.py)*s;
     }
     float lift=std::max(0.0f,std::min(0.0f,drawnLow)-low);   // as posedTexels: the bend must not take it below the floor
-    for(size_t n=0;n<moved.size();++n) {bent.positions[n].x=moved[n].x;bent.positions[n].z=moved[n].y+lift;}
+    for(size_t n=0;n<moved.size();++n) {bent.positions[n].x=-moved[n].x;bent.positions[n].z=moved[n].y+lift;}   // back to the model's x
     int &key=voxelKeys[&thing];
     if(!key)key=voxelNewKey();
     return voxelCard(model,front,pitch,mirror,&bent,key);
