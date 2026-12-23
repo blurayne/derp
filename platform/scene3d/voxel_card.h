@@ -12,8 +12,9 @@ namespace doom3d {
 // pivot, in the model's own axes (x right, y forward as KVX has them, z UP), turned by the card's facing as the
 // whole model is. Used by falls and ragdolls, which move the voxels about.
 struct VoxelPose { std::vector<V3> positions; };
-// facing: the thing's angle minus the view's. pitch: degrees the camera looks down, 0-30 (stepped to 5).
-// pose null: a shared card, drawn once per (model, 32nd of a turn, pitch step, mirror) and kept (LRU, 512).
+// facing: the thing's angle minus the view's. pitch: degrees the camera looks down, 0-30.
+// pose null: a shared card, drawn once per (model, 1024th of a turn, degree of pitch, mirror) and kept (LRU, 512;
+// F4's Voxel styles at a 32nd of a turn and 5 degrees).
 // pose set: ownKey (from voxelNewKey) names the thing's own card, drawn again each call; voxelDropKey frees it.
 RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mirror,const VoxelPose *pose=nullptr,int ownKey=0);
 int voxelNewKey();

@@ -3,7 +3,7 @@
    parallelogram with its own depth, nearest winning, shaded through COLORMAP by which way it faces (top
    lightest, bottom darkest) so it stays in the palette. The picture gets sprite normals and is uploaded like
    a ragdoll's card (ragdoll.cpp ragdollCard), so the thing is lit, shadowed and mirrored as a sprite is.
-   Shared cards are drawn once per (model, 32nd of a turn, pitch step, mirror) and kept; a posed model
+   Shared cards are drawn once per (model, 1024th of a turn, degree of pitch, mirror) and kept; a posed model
    (falls, ragdolls) has a card of its own, drawn again each call.
    F4's Voxel style (voxel_style.h) draws the shared cards in one of the voxel lab's presets instead. Those
    take a while, so worker threads draw them; until one is there the thing shows the nearest facing already
@@ -21,7 +21,8 @@
 namespace doom3d {
 constexpr int keyBase=-0x60000000;          // image keys clear of walls, lumps, blood and ragdoll cards (-0x50000000)
 constexpr int ownBase=keyBase-0x10000000;   // the cards callers name themselves
-constexpr int turnSteps=32,pitchMost=30,pitchStep=5,cardsMost=512;
+constexpr int turnSteps=32,fineSteps=1024,pitchMost=30,pitchStep=5,cardsMost=512;
+extern unsigned batchGeneration;   // geometry.cpp: one more each frame
 constexpr size_t pixelsMost=24u<<20;        // the shared cards' pixels kept, all told (styled cards are large)
 static int sharedSerial=0,ownSerial=0;
 
@@ -45,9 +46,19 @@ static void raster(const VoxelModel &m,const VoxelPose *pose,float turn,float pi
         const Voxel &v=m.voxels[i];
         return V3{(v.x+0.5f-m.px)*s,(v.y+0.5f-m.py)*s,(m.pz-v.z-0.5f)*s};
     };
-    float lo=1e9f,hi=-1e9f,wide=0;
-    for(size_t i=0;i<m.voxels.size();++i) {V3 q=view(centre(i));lo=std::min(lo,q.y);hi=std::max(hi,q.y);wide=std::max(wide,std::abs(q.x));}
-    if(m.voxels.empty()){lo=hi=wide=0;}
+    float lo=1e9f,hi=-1e9f,wide=0,round=0,below=1e9f,above=-1e9f;
+    for(size_t i=0;i<m.voxels.size();++i) {
+        V3 c=centre(i),q=view(c);
+        lo=std::min(lo,q.y);hi=std::max(hi,q.y);wide=std::max(wide,std::abs(q.x));
+        round=std::max(round,std::hypot(c.x,c.y));below=std::min(below,c.z);above=std::max(above,c.z);
+    }
+    if(m.voxels.empty()){lo=hi=wide=round=below=above=0;}
+    // Unposed, the square is the same size at every facing and tilt (whatever its round from above and its height,
+    // tipped up to pitchMost, can reach), so a card let go is drawn over in place for the next.
+    if(!posed) {
+        float tip=std::sin(pitchMost*doomPi/180);
+        wide=round;lo=std::min(below,below*std::cos(pitchMost*doomPi/180))-round*tip;hi=std::max(above,above*std::cos(pitchMost*doomPi/180))+round*tip;
+    }
     float reach=std::max(wide,(hi-lo)/2)+s;
     int size=std::clamp((int)std::ceil(2*reach*k)+2,4,1024);
     float half=size/2.0f;
@@ -129,7 +140,7 @@ static RagdollCard place(int key,const Raster &r,const std::vector<byte> &pixels
 
 // Shared cards by (model, facing step, tilt, mirror, style).
 using CardId=std::tuple<const VoxelModel*,int,int,int,int>;
-struct Cached { RagdollCard card;uint64_t used; };
+struct Cached { RagdollCard card;uint64_t used;unsigned frame; };   // frame: the batchGeneration it was last drawn in
 static std::map<CardId,Cached> cache;
 static uint64_t cacheTick=0;
 static size_t cachedPixels=0;
@@ -137,21 +148,25 @@ static size_t cachedPixels=0;
 int voxelNewKey() {return ownBase+(++ownSerial&0x0fffffff);}
 void voxelDropKey(int key) {if(key)dropImage(key);}
 
-// The picture kept as the card for id: the cards used longest ago make room (by count and pixels).
+// The picture kept as the card for id: the cards used longest ago make room (by count and pixels). One of this
+// size not drawn this frame gives up its image, drawn over in place, so turning about makes no new textures.
 static RagdollCard keep(const CardId &id,Raster &r) {
     auto found=cache.find(id);
-    int key=found!=cache.end()?found->second.card.key:keyBase+(++sharedSerial&0x0fffffff);
+    int key=found!=cache.end()?found->second.card.key:0;
     if(found!=cache.end())cachedPixels-=(size_t)found->second.card.size*found->second.card.size,cache.erase(found);
     size_t pixels=(size_t)r.size*r.size;
     while(!cache.empty()&&((int)cache.size()>=cardsMost||cachedPixels+pixels>pixelsMost)) {
         auto oldest=cache.begin();
         for(auto it=cache.begin();it!=cache.end();++it)if(it->second.used<oldest->second.used)oldest=it;
         cachedPixels-=(size_t)oldest->second.card.size*oldest->second.card.size;
-        dropImage(oldest->second.card.key);cache.erase(oldest);
+        if(!key&&oldest->second.card.size==r.size&&oldest->second.frame!=batchGeneration&&images.count(oldest->second.card.key))key=oldest->second.card.key;
+        else dropImage(oldest->second.card.key);
+        cache.erase(oldest);
     }
+    if(!key)key=keyBase+(++sharedSerial&0x0fffffff);
     RagdollCard card=place(key,r,r.pixels);
     store(key,r);
-    cache[id]={card,++cacheTick};cachedPixels+=pixels;
+    cache[id]={card,++cacheTick,batchGeneration};cachedPixels+=pixels;
     return card;
 }
 
@@ -213,19 +228,29 @@ static void restyle(int style) {
 }
 
 RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mirror,const VoxelPose *pose,int ownKey) {
-    int tilt=(int)std::lround(std::clamp(pitch,0.0f,(float)pitchMost)/pitchStep);
+    pitch=std::clamp(pitch,0.0f,(float)pitchMost);
+    // Plain cards at a 1024th of a turn and a degree of tilt, so the model turns smoothly before the eye rather
+    // than in a sprite's steps; the styled ones (slow, drawn by the workers) at a 32nd and pitchStep.
+    int fine=(int)(((facing+(1u<<21))>>22)&(fineSteps-1)),fineTilt=(int)std::lround(pitch);
+    int tilt=(int)std::lround(pitch/pitchStep);
     int step=(int)(((facing+(1u<<26))>>27)&(turnSteps-1));
-    float turn=step*2*doomPi/turnSteps+model.angleOffset*doomPi/180,tipped=tilt*pitchStep*doomPi/180;
+    float offset=model.angleOffset*doomPi/180;
+    float turn=step*2*doomPi/turnSteps+offset,tipped=tilt*pitchStep*doomPi/180;
+    float fineTurn=fine*2*doomPi/fineSteps+offset,fineTipped=fineTilt*doomPi/180;
     if(pose&&ownKey) {
-        Raster r;raster(model,pose,turn,tipped,mirror,colormapLump(),r);
+        Raster r;raster(model,pose,fineTurn,fineTipped,mirror,colormapLump(),r);
         RagdollCard card=place(ownKey,r,r.pixels);
         store(ownKey,r);
         return card;
     }
     int style=std::clamp(settings.voxelStyle,0,voxelStyles-1);
     if(style!=cardStyle)restyle(style);
-    auto found=cache.find(CardId(&model,step,tilt,(int)mirror,style));
-    if(found!=cache.end()&&images.count(found->second.card.key)) {found->second.used=++cacheTick;return found->second.card;}
+    CardId plain(&model,fine,fineTilt,(int)mirror,0);
+    auto found=cache.find(style?CardId(&model,step,tilt,(int)mirror,style):plain);
+    if(found!=cache.end()&&images.count(found->second.card.key)) {
+        found->second.used=++cacheTick;found->second.frame=batchGeneration;
+        return found->second.card;
+    }
     Workers *w=style?startWorkers():nullptr;
     if(w&&w->threads) {
         CardId id(&model,step,tilt,(int)mirror,style);
@@ -251,11 +276,17 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
         // meanwhile the nearest facing drawn in the style
         for(int d=1;d<=turnSteps/2;++d)for(int sg:{-1,1}) {
             auto near=cache.find(CardId(&model,(step+sg*d)&(turnSteps-1),tilt,(int)mirror,style));
-            if(near!=cache.end()&&images.count(near->second.card.key)) {near->second.used=++cacheTick;return near->second.card;}
+            if(near!=cache.end()&&images.count(near->second.card.key)) {
+                near->second.used=++cacheTick;near->second.frame=batchGeneration;
+                return near->second.card;
+            }
         }
         style=0;
-        found=cache.find(CardId(&model,step,tilt,(int)mirror,0));
-        if(found!=cache.end()&&images.count(found->second.card.key)) {found->second.used=++cacheTick;return found->second.card;}
+        found=cache.find(plain);
+        if(found!=cache.end()&&images.count(found->second.card.key)) {
+            found->second.used=++cacheTick;found->second.frame=batchGeneration;
+            return found->second.card;
+        }
     }
     if(style&&w) {   // no worker threads: drawn here
         Raster r;
@@ -264,8 +295,8 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
         catch(...) {}
         if(drawn)return keep(CardId(&model,step,tilt,(int)mirror,style),r);
     }
-    Raster r;raster(model,nullptr,turn,tipped,mirror,colormapLump(),r);
-    return keep(CardId(&model,step,tilt,(int)mirror,0),r);
+    Raster r;raster(model,nullptr,fineTurn,fineTipped,mirror,colormapLump(),r);
+    return keep(plain,r);
 }
 
 // -voxeltest: each model (once, however many frames it serves) a row of 8 facings, the pivot marked
