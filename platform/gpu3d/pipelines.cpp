@@ -2,6 +2,8 @@
    targets, and the MSAA sample count that both depend on. */
 #include "internal.h"
 #include "gpu_shaders.h"   // <build>/gpu-shaders (scripts/gpu_shaders.cmake)
+#include "../gpu_compute.h"
+#include <atomic>
 #include <thread>
 
 namespace gpu3d {
@@ -54,6 +56,13 @@ enum Stencil { noStencil, stencilPlain, stencilCount, stencilUncount, stencilIns
 // comes from the vertex shader given (the world's or the reflection's), unless input says (Input):
 // the output pipelines and the variant builder thread say it, as they must not lean on those globals.
 enum Input { inputByShader, inputVertices, inputNone };
+// createPipelines' pipelines, counted for its loading screen: only its worker's, the variant
+// builder's go by unseen.
+static std::atomic<int> pipelinesMade;
+static std::thread::id pipelinesThread;
+static void pipelineMade() {
+    if(std::this_thread::get_id()==pipelinesThread)++pipelinesMade;
+}
 static SDL_GPUGraphicsPipeline *pipeline(SDL_GPUShader *vertex,SDL_GPUShader *fragment,Blend blend,Depth depth,
                                   SDL_GPUSampleCount samples,SDL_GPUTextureFormat color,Stencil stencil=noStencil,Input input=inputByShader) {
     if(!vertex||!fragment)return nullptr;
@@ -140,6 +149,7 @@ static SDL_GPUGraphicsPipeline *pipeline(SDL_GPUShader *vertex,SDL_GPUShader *fr
     }
     SDL_GPUGraphicsPipeline *result=SDL_CreateGPUGraphicsPipeline(device,&info);
     if(!result)fprintf(stderr,"GPU pipeline: %s\n",SDL_GetError());
+    pipelineMade();
     return result;
 }
 // The passes into the swapchain, for its format now (hdr_output.cpp changes it), and in SDR for screenshots.
@@ -224,7 +234,9 @@ static void startVariants(SDL_GPUSampleCount msaa,SDL_GPUTextureFormat color,boo
 #endif
     if(wait)variantBuilder.join();
 }
-bool createPipelines() {
+// The pipelines (and the bakes' compute kernels), on createPipelines' worker.
+static bool makePipelines() {
+    pipelinesThread=std::this_thread::get_id();
     worldVertexShader=VERTEX_SHADER(world_vert,1);reflectVertexShader=VERTEX_SHADER(reflect_vert,2);
     screenVertexShader=VERTEX_SHADER(screen_vert,0);skyVertexShader=VERTEX_SHADER(sky_vert,0);
     SDL_GPUShader *world=FRAGMENT_SHADER(world_frag,16,2,4),*opaque=FRAGMENT_SHADER(opaque_frag,16,2,4);
@@ -284,11 +296,6 @@ bool createPipelines() {
     glowParticlePipeline=pipeline(wv,particle,alphaBlend,depthTest,one,glow);   // embers into the bloom
     blurPipeline=pipeline(sv,blur,opaqueBlend,noDepth,one,glow);
     depthPipeline=pipeline(wv,depth,opaqueBlend,depthOnly,one,mirror);   // (no colour target)
-    // Shadow volumes need a depth format with a stencil; without one there are none.
-    shadowFormat=SDL_GPU_TEXTUREFORMAT_INVALID;
-    for(SDL_GPUTextureFormat format:{SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT})
-        if(shadowFormat==SDL_GPU_TEXTUREFORMAT_INVALID&&SDL_GPUTextureSupportsFormat(device,format,SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)&&
-           SDL_GPUTextureSupportsSampleCount(device,format,msaa))shadowFormat=format;
     volumeDepthPipeline=volumePipeline=volumeUndoPipeline=shadowedPipeline=shadowFactorPipeline=shadowedSpritePipeline=shadowSpriteFactorPipeline=nullptr;
     opaqueVariants[2][opaquePlain]=opaqueVariants[3][opaquePlain]=nullptr;
     if(shadowFormat!=SDL_GPU_TEXTUREFORMAT_INVALID) {
@@ -308,13 +315,47 @@ bool createPipelines() {
     // (The world's, the reflection's and the sky's vertex shaders stay for buildVariants: releasePipelines.)
     for(SDL_GPUShader **s:{&screenVertexShader})
         if(*s) {SDL_ReleaseGPUShader(device,*s);*s=nullptr;}
-    if(!createOutputPipelines())return false;
+    for(int k=0;k<(int)gpucompute::Kernel::Count;++k) {gpucompute::prepare((gpucompute::Kernel)k);++pipelinesMade;}
     for(auto *p:{opaquePipeline,skyPipeline,skySurfacePipeline,skyBakePipeline,skyCachedPipeline,skyCachedSurfacePipeline,reflectSkySurfacePipeline,worldPipeline,shadowPipeline,decalPipeline,particlePipeline,crestPipeline,heatPipeline,weaponPipeline,
                  solidPipeline,mistPipeline,shaftPipeline,overlayWeaponPipeline,overlaySolidPipeline,reflectOpaquePipeline,
                  reflectSkyPipeline,reflectWorldPipeline,emissionPipeline,blurPipeline,presentPipeline,depthPipeline,prepassPipeline,coveragePipeline,corePipeline,cutoutPipeline,settingsPipeline,glassPipeline,reflectPrepassPipeline,glowParticlePipeline,lampSheetPipeline})
         if(!p)return false;
-    if(!opaqueVariants[0][opaquePlain]||!opaqueVariants[1][opaquePlain])return false;
-    startVariants(msaa,color,shadowFormat!=SDL_GPU_TEXTUREFORMAT_INVALID);
+    return opaqueVariants[0][opaquePlain]&&opaqueVariants[1][opaquePlain];
+}
+// Without the driver's cache (the first start after an install or a driver update) Intel's
+// Vulkan driver took 80 s for these, up to 7 s for one. They are made on a worker while this
+// thread keeps the window answering (a desktop calls a window that does not for 5 s
+// unresponsive) and, once it takes a while, shows how far they are.
+bool createPipelines() {
+    // The loading screen's own pipeline first, so it can show the rest.
+    if(!createOutputPipelines())return false;
+    // Shadow volumes need a depth format with a stencil; without one there are none.
+    shadowFormat=SDL_GPU_TEXTUREFORMAT_INVALID;
+    for(SDL_GPUTextureFormat format:{SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT})
+        if(shadowFormat==SDL_GPU_TEXTUREFORMAT_INVALID&&SDL_GPUTextureSupportsFormat(device,format,SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)&&
+           SDL_GPUTextureSupportsSampleCount(device,format,sampleCount))shadowFormat=format;
+    const bool shadows=shadowFormat!=SDL_GPU_TEXTUREFORMAT_INVALID;
+    const int toMake=(shadows?44:35)+(int)gpucompute::Kernel::Count;
+    pipelinesMade=0;
+    uint64_t start=SDL_GetTicksNS();
+    std::atomic<bool> done{false};
+    bool ok=false;
+    std::thread maker;
+    try {maker=std::thread([&]{ok=makePipelines();done=true;});}
+    catch(...) {ok=makePipelines();done=true;}   // no thread to be had: here and now
+    while(!done) {
+        if(SDL_GetTicksNS()-start>=250'000'000&&settingsTexture&&gameWindow)
+            showLoading("Preparing the shaders","Compiled for your graphics card once, after an install or a driver update",
+                        std::min(1.0f,(float)pipelinesMade/toMake));
+        else SDL_PumpEvents();
+        SDL_Delay(33);
+    }
+    if(maker.joinable())maker.join();
+    pipelinesThread={};
+    if(double seconds=(SDL_GetTicksNS()-start)/1e9;seconds>2)
+        fprintf(stderr,"GPU pipelines: %d made in %.1f s (none in the driver's cache yet).\n",pipelinesMade.load(),seconds);
+    if(!ok)return false;
+    startVariants(sampleCount,sceneFormat,shadows);
     return true;
 }
 void releasePipelines() {

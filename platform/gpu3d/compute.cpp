@@ -131,6 +131,7 @@ bool available() {
     usable=ok?1:0;
     return ok;
 }
+void prepare(Kernel kernel) {if(device)pipeline(kernel);}
 const char *backend() {return device?SDL_GetGPUDeviceDriver(device):"none";}
 Buffer *create(size_t bytes) {
     if(!device||bytes==0||bytes>0xFFFFFFFFu)return nullptr;

@@ -22,6 +22,9 @@ struct Buffer;
 // A device that runs compute shaders: false in the software renderer, or
 // when a kernel would not build (then the bakes stay on the processor).
 bool available();
+// The kernel's pipeline made now rather than when a bake first asks for it: without the driver's
+// cache one took seconds, which the start's shader screen (gpu3d's createPipelines) shows.
+void prepare(Kernel kernel);
 // The backend's name, for the bake cache's key ("vulkan", "metal").
 const char *backend();
 // A storage buffer the kernels read and write; nullptr when it cannot be made.
