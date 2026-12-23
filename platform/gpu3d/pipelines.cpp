@@ -404,9 +404,16 @@ void allocateTargets(int w,int h) {
 // The world targets' sample count from the MSAA setting, capped by the GPU, and their format:
 // 8-bit, or float while the display is in HDR with F4 "HDR in the scene" on (hdrSceneWanted),
 // where the GPU takes it at that count. Changing either rebuilds the pipelines and the targets.
+static int wantedSamples() {
+    return forceSingleSample?1:std::min(maxSamples,settings.msaa>0?1<<(int)std::lround(settings.msaa):1);
+}
+SDL_GPUSampleCount wantedSampleCount() {
+    int wanted=wantedSamples();
+    return wanted>=8?SDL_GPU_SAMPLECOUNT_8:wanted>=4?SDL_GPU_SAMPLECOUNT_4:wanted>=2?SDL_GPU_SAMPLECOUNT_2:SDL_GPU_SAMPLECOUNT_1;
+}
 void applySampleCount() {
-    int wanted=forceSingleSample?1:std::min(maxSamples,settings.msaa>0?1<<(int)std::lround(settings.msaa):1);
-    SDL_GPUSampleCount count=wanted>=8?SDL_GPU_SAMPLECOUNT_8:wanted>=4?SDL_GPU_SAMPLECOUNT_4:wanted>=2?SDL_GPU_SAMPLECOUNT_2:SDL_GPU_SAMPLECOUNT_1;
+    int wanted=wantedSamples();
+    SDL_GPUSampleCount count=wantedSampleCount();
     const auto plain=SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,hdr=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     SDL_GPUTextureFormat format=hdrSceneWanted()&&SDL_GPUTextureSupportsSampleCount(device,hdr,count)?hdr:plain;
     if(count==sampleCount&&format==sceneFormat&&opaquePipeline)return;

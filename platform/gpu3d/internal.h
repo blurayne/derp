@@ -107,6 +107,9 @@ void releaseOutputPipelines();
 void releaseTargets();
 void allocateTargets(int w,int h);
 void applySampleCount();
+// The MSAA setting's sample count, capped by the GPU (applySampleCount's; device.cpp builds the
+// first pipelines at it, so they are not built twice).
+SDL_GPUSampleCount wantedSampleCount();
 
 // draw.cpp
 // hudChanged: the HUD's pixels differ from those last uploaded (hudPixels);
