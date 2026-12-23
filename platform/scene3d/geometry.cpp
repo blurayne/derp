@@ -1160,13 +1160,15 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
             angle_t turn=(angle_t)(int64_t)std::llround((double)spin*((double)leveltime+fraction)*(4294967296.0/360));
             float pitch=std::clamp(std::atan2(eye[2]-z,std::max(std::hypot(dx,dy),1.0f))*180/doomPi,0.0f,30.0f);
             card=death.fall.active?fallVoxelCard(*thing,*voxel,death.fall,pitch,death.mirror):doom3d::voxelCard(*voxel,death.facing-seenFrom+turn,pitch,death.mirror);
-            card.x=x;card.y=y;card.top+=z-sink;
+            // (Only the liquid's sink: the floor overhang's lift is the sprite's, whose feet hang below its offset.)
+            float voxelSink=std::max(sink,0.0f);
+            card.x=x;card.y=y;card.top+=z-voxelSink;
             auto &batch=out[card.key];size_t from=batch.size();unsigned cm=m&~(MODE_FLIPPED|MODE_GLOWING_EYES);   // (the eyes sit where the sprite's are)
             float tall=card.world>0?card.world:(float)card.size;
             float l=-card.half*swellWide,r=card.half*swellWide,b=card.top-tall,t=b+tall*swellTall,s=(float)card.size;
             quad(batch,{card.x+rx*l,card.y+ry*l,t,0,0,light,cm},{card.x+rx*r,card.y+ry*r,t,s,0,light,cm},
                  {card.x+rx*r,card.y+ry*r,b,s,s,light,cm},{card.x+rx*l,card.y+ry*l,b,0,s,light,cm});
-            if(tumbling)tumbleQuads(batch,from,x,y,z-sink+units(thing->height)/2,rx,ry,tumbleUp);
+            if(tumbling)tumbleQuads(batch,from,x,y,z-voxelSink+units(thing->height)/2,rx,ry,tumbleUp);
             finish(batch,from);
             if(collar) {
                 const Image &shadow=images.at(card.key);
