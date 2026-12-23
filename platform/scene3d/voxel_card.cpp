@@ -5,9 +5,11 @@
    a ragdoll's card (ragdoll.cpp ragdollCard), so the thing is lit, shadowed and mirrored as a sprite is.
    Shared cards are drawn once per (model, 1024th of a turn, degree of pitch, mirror) and kept; a posed model
    (falls, ragdolls) has a card of its own, drawn again each call.
-   F4's Voxel style (voxel_style.h) draws the shared cards in one of the voxel lab's presets instead. Those
-   take a while, so worker threads draw them; until one is there the thing shows the nearest facing already
-   drawn in the style, or the original card. Posed cards stay original. */
+   F4's Voxel style (voxel_style.h) draws the shared cards in one of the voxel lab's presets instead. The slow
+   part is each model's style data, built once; worker threads build it ahead for every model the level's
+   things show (voxelPrepareLevel), and draw the cards, at a 256th of a turn and two degrees. Until one is there
+   the thing shows the nearest facing already drawn in the style, or the original card. Posed cards stay
+   original. */
 #include "voxel_card.h"
 #include "voxel_style.h"
 #include <atomic>
@@ -15,15 +17,18 @@
 #include <condition_variable>
 #include <mutex>
 #include <deque>
+#include <set>
 #include <thread>
 #include <tuple>
 
 namespace doom3d {
 constexpr int keyBase=-0x60000000;          // image keys clear of walls, lumps, blood and ragdoll cards (-0x50000000)
 constexpr int ownBase=keyBase-0x10000000;   // the cards callers name themselves
-constexpr int turnSteps=32,fineSteps=1024,pitchMost=30,pitchStep=5,cardsMost=512;
+// Plain cards at a 1024th of a turn and a degree; styled ones (a worker's 2-45 ms each, once the model's style
+// data is built) at a 256th and two degrees, too fine for the step to show.
+constexpr int fineSteps=1024,styleSteps=256,pitchMost=30,styleTilt=2,cardsMost=512;
 extern unsigned batchGeneration;   // geometry.cpp: one more each frame
-constexpr size_t pixelsMost=24u<<20;        // the shared cards' pixels kept, all told (styled cards are large)
+constexpr size_t pixelsMost=48u<<20;        // the shared cards' pixels kept, all told (styled cards are large: some 450 square)
 static int sharedSerial=0,ownSerial=0;
 
 // Model axes: x right, y forward (as KVX has them), z up; the model's front is its -y side (the one a viewer sees
@@ -138,7 +143,7 @@ static RagdollCard place(int key,const Raster &r,const std::vector<byte> &pixels
     return card;
 }
 
-// Shared cards by (model, facing step, tilt, mirror, style).
+// Shared cards by (model, style, mirror, tilt, facing step): a tilt's facings side by side, for the nearest.
 using CardId=std::tuple<const VoxelModel*,int,int,int,int>;
 struct Cached { RagdollCard card;uint64_t used;unsigned frame; };   // frame: the batchGeneration it was last drawn in
 static std::map<CardId,Cached> cache;
@@ -172,20 +177,42 @@ static RagdollCard keep(const CardId &id,Raster &r) {
 
 // A styled card asked for: drawn by a worker (state 0 waiting, 1 drawing, 2 drawn, 3 given up).
 struct Wish { const VoxelModel *model;int style;float turn,pitch;bool mirror;unsigned generation;Raster raster;std::atomic<int> state{0}; };
-// The workers and their queue, newest wish first. Never freed: the threads may still be drawing at exit.
-struct Workers { std::mutex lock;std::condition_variable wake;std::deque<std::shared_ptr<Wish>> queue;std::atomic<unsigned> generation{0};int threads=0;byte palette[768]; };
+// A model whose style data (the slow part of its first card) a worker builds ahead, while no card is wanted.
+struct Build { const VoxelModel *model;int style;unsigned generation; };
+// The workers and their queues: cards, newest first, before builds. Never freed: the threads may still be
+// drawing at exit.
+struct Workers {
+    std::mutex lock;std::condition_variable wake;std::deque<std::shared_ptr<Wish>> queue;std::deque<Build> builds;
+    std::atomic<unsigned> generation{0};std::atomic<int> buildsLeft{0};std::chrono::steady_clock::time_point buildsFrom;
+    int threads=0;byte palette[768];
+};
 static Workers *workers=nullptr;
 static std::map<CardId,std::shared_ptr<Wish>> wishes;
 static int cardStyle=0;
+static std::vector<const VoxelModel*> levelModels;   // voxelPrepareLevel's: what the level's things show
 constexpr size_t queueMost=96;
+constexpr int harvestMost=6;    // drawn cards taken in (uploaded) a frame, besides the one asked for
 
 static void work(Workers *w) {
     for(;;) {
         std::shared_ptr<Wish> wish;
+        Build build{};
         {
             std::unique_lock<std::mutex> hold(w->lock);
-            w->wake.wait(hold,[&] {return !w->queue.empty();});
-            wish=w->queue.back();w->queue.pop_back();
+            w->wake.wait(hold,[&] {return !w->queue.empty()||!w->builds.empty();});
+            if(!w->queue.empty()) {wish=w->queue.back();w->queue.pop_back();}
+            else {build=w->builds.front();w->builds.pop_front();}
+        }
+        if(!wish) {
+            if(build.generation!=w->generation.load())continue;
+            try {voxelStylePrepare(*build.model,build.style,w->palette);}
+            catch(...) {}
+            if(--w->buildsLeft==0&&build.generation==w->generation.load()) {
+                size_t built=0,bytes=0;voxelStyleStats(built,bytes);
+                fprintf(stderr,"voxels: built ahead in %.1f s (%zu models' style data kept, %.0f MB)\n",
+                    std::chrono::duration<double>(std::chrono::steady_clock::now()-w->buildsFrom).count(),built,bytes/1048576.0);
+            }
+            continue;
         }
         if(wish->generation!=w->generation.load()) {wish->state=3;continue;}   // the style changed since
         wish->state=1;
@@ -201,17 +228,31 @@ static Workers *startWorkers() {
     if(lump<0||W_LumpLength(lump)<768)return nullptr;
     workers=new Workers;
     memcpy(workers->palette,W_CacheLumpNum(lump,PU_CACHE),768);
-    unsigned n=std::clamp(std::thread::hardware_concurrency()/4,1u,3u);
+    unsigned n=std::clamp(std::thread::hardware_concurrency()/3,1u,6u);
     for(unsigned i=0;i<n;++i) {
         try {std::thread(work,workers).detach();++workers->threads;}
         catch(...) {}
     }
     return workers;
 }
-// F4's style changed: the old style's cards, wishes and model data go.
+// The level's models to the workers' builds, for style (none for the original look).
+static void prepare(int style) {
+    Workers *w=style&&!levelModels.empty()?startWorkers():nullptr;
+    if(!w||!w->threads)return;
+    {
+        std::lock_guard<std::mutex> hold(w->lock);
+        w->builds.clear();
+        ++w->generation;   // the last level's builds still being done count no more (its cards come back if wanted)
+        for(const VoxelModel *m:levelModels)w->builds.push_back({m,style,w->generation.load()});
+        w->buildsLeft=(int)levelModels.size();w->buildsFrom=std::chrono::steady_clock::now();
+    }
+    w->wake.notify_all();
+    fprintf(stderr,"voxels: %zu of the level's models built ahead in %s\n",levelModels.size(),voxelStyleName(style));
+}
+// F4's style changed: the old style's cards, wishes and model data go, and the level's models are built anew.
 static void restyle(int style) {
     for(auto it=cache.begin();it!=cache.end();) {
-        if(std::get<4>(it->first)==cardStyle&&cardStyle) {
+        if(std::get<1>(it->first)==cardStyle&&cardStyle) {
             cachedPixels-=(size_t)it->second.card.size*it->second.card.size;
             dropImage(it->second.card.key);it=cache.erase(it);
         } else ++it;
@@ -221,21 +262,71 @@ static void restyle(int style) {
         ++workers->generation;
         std::lock_guard<std::mutex> hold(workers->lock);
         for(auto &wish:workers->queue)wish->state=3;
-        workers->queue.clear();
+        workers->queue.clear();workers->builds.clear();
     }
     voxelStyleForget();
     cardStyle=style;
+    prepare(style);
+}
+
+void voxelPrepareLevel() {
+    // Each thing's frame as it stands first, then every other frame of the same sprites.
+    levelModels.clear();
+    std::set<const VoxelModel*> seen;
+    std::vector<int> sprites;
+    auto add=[&](const VoxelModel *m) {if(m&&seen.insert(m).second)levelModels.push_back(m);};
+    for(int i=0;i<numsectors;++i)for(mobj_t *thing=sectors[i].thinglist;thing;thing=thing->snext) {
+        add(voxelFor(thing->sprite,thing->frame&FF_FRAMEMASK));
+        if(std::find(sprites.begin(),sprites.end(),(int)thing->sprite)==sprites.end())sprites.push_back(thing->sprite);
+    }
+    for(int sprite:sprites)for(int frame=0;frame<32;++frame)add(voxelFor(sprite,frame));
+    int style=std::clamp(settings.voxelStyle,0,voxelStyles-1);
+    if(!settings.voxels)return;
+    if(style!=cardStyle)restyle(style);
+    else prepare(style);
+}
+
+// The cards the workers have drawn, taken in (a few a frame: each is an upload), so they are there to be the
+// nearest facing even once the thing has turned past the one asked for.
+static void harvest() {
+    static unsigned harvested=~0u;
+    if(harvested==batchGeneration)return;
+    harvested=batchGeneration;
+    int taken=0;
+    for(auto it=wishes.begin();it!=wishes.end()&&taken<harvestMost;) {
+        if(it->second->state==2) {keep(it->first,it->second->raster);it=wishes.erase(it);++taken;}
+        else ++it;
+    }
+}
+
+// The drawn card of model in style nearest (facing step, tilt): the turn's distance and the tilt's in degrees
+// added. Null when the style has none of it yet.
+static Cached *nearest(const VoxelModel &model,int style,int mirror,int tilt,int step) {
+    Cached *best=nullptr;
+    float bestFar=1e9f;
+    for(int t=0;t*styleTilt<=pitchMost;++t) {
+        float tiltFar=(float)std::abs(t-tilt)*styleTilt;
+        if(tiltFar>=bestFar)continue;
+        auto first=cache.lower_bound(CardId(&model,style,mirror,t,0)),end=cache.lower_bound(CardId(&model,style,mirror,t+1,0));
+        if(first==end)continue;
+        auto at=cache.lower_bound(CardId(&model,style,mirror,t,step));
+        // either side of step, and round past the ends of the turn
+        for(auto it:{at,at==first?end:std::prev(at),first,std::prev(end)}) {
+            if(it==end||!images.count(it->second.card.key))continue;
+            int d=std::abs(std::get<4>(it->first)-step);d=std::min(d,styleSteps-d);
+            float far=tiltFar+d*360.0f/styleSteps;
+            if(far<bestFar) {bestFar=far;best=&it->second;}
+        }
+    }
+    return best;
 }
 
 RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mirror,const VoxelPose *pose,int ownKey) {
     pitch=std::clamp(pitch,0.0f,(float)pitchMost);
-    // Plain cards at a 1024th of a turn and a degree of tilt, so the model turns smoothly before the eye rather
-    // than in a sprite's steps; the styled ones (slow, drawn by the workers) at a 32nd and pitchStep.
     int fine=(int)(((facing+(1u<<21))>>22)&(fineSteps-1)),fineTilt=(int)std::lround(pitch);
-    int tilt=(int)std::lround(pitch/pitchStep);
-    int step=(int)(((facing+(1u<<26))>>27)&(turnSteps-1));
+    int step=(int)(((facing+(1u<<23))>>24)&(styleSteps-1)),tilt=(int)std::lround(pitch/styleTilt);
     float offset=model.angleOffset*doomPi/180;
-    float turn=step*2*doomPi/turnSteps+offset,tipped=tilt*pitchStep*doomPi/180;
+    float turn=step*2*doomPi/styleSteps+offset,tipped=tilt*styleTilt*doomPi/180;
     float fineTurn=fine*2*doomPi/fineSteps+offset,fineTipped=fineTilt*doomPi/180;
     if(pose&&ownKey) {
         Raster r;raster(model,pose,fineTurn,fineTipped,mirror,colormapLump(),r);
@@ -245,15 +336,13 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
     }
     int style=std::clamp(settings.voxelStyle,0,voxelStyles-1);
     if(style!=cardStyle)restyle(style);
-    CardId plain(&model,fine,fineTilt,(int)mirror,0);
-    auto found=cache.find(style?CardId(&model,step,tilt,(int)mirror,style):plain);
-    if(found!=cache.end()&&images.count(found->second.card.key)) {
-        found->second.used=++cacheTick;found->second.frame=batchGeneration;
-        return found->second.card;
-    }
+    CardId plain(&model,0,(int)mirror,fineTilt,fine),id(&model,style,(int)mirror,tilt,step);
+    auto use=[](Cached &c) {c.used=++cacheTick;c.frame=batchGeneration;return c.card;};
+    if(style)harvest();
+    auto found=cache.find(style?id:plain);
+    if(found!=cache.end()&&images.count(found->second.card.key))return use(found->second);
     Workers *w=style?startWorkers():nullptr;
     if(w&&w->threads) {
-        CardId id(&model,step,tilt,(int)mirror,style);
         auto wish=wishes.find(id);
         if(wish!=wishes.end()&&wish->second->state==2) {
             RagdollCard card=keep(id,wish->second->raster);
@@ -261,8 +350,8 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
             return card;
         }
         if(wish==wishes.end()||wish->second->state==3) {
-            if(wishes.size()>4*queueMost)   // forget the wishes done with or dropped; the ones still wanted come back
-                for(auto it=wishes.begin();it!=wishes.end();)it=it->second->state>=2?wishes.erase(it):std::next(it);
+            if(wishes.size()>4*queueMost)   // forget the wishes dropped; the ones still wanted come back
+                for(auto it=wishes.begin();it!=wishes.end();)it=it->second->state==3?wishes.erase(it):std::next(it);
             auto made=std::make_shared<Wish>();
             made->model=&model;made->style=style;made->turn=turn;made->pitch=tipped;made->mirror=mirror;made->generation=w->generation;
             {
@@ -273,27 +362,18 @@ RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mi
             w->wake.notify_one();
             wishes[id]=made;
         }
-        // meanwhile the nearest facing drawn in the style
-        for(int d=1;d<=turnSteps/2;++d)for(int sg:{-1,1}) {
-            auto near=cache.find(CardId(&model,(step+sg*d)&(turnSteps-1),tilt,(int)mirror,style));
-            if(near!=cache.end()&&images.count(near->second.card.key)) {
-                near->second.used=++cacheTick;near->second.frame=batchGeneration;
-                return near->second.card;
-            }
-        }
+        // meanwhile the nearest facing drawn in the style, else the original card
+        if(Cached *near=nearest(model,style,(int)mirror,tilt,step))return use(*near);
         style=0;
         found=cache.find(plain);
-        if(found!=cache.end()&&images.count(found->second.card.key)) {
-            found->second.used=++cacheTick;found->second.frame=batchGeneration;
-            return found->second.card;
-        }
+        if(found!=cache.end()&&images.count(found->second.card.key))return use(found->second);
     }
     if(style&&w) {   // no worker threads: drawn here
         Raster r;
         bool drawn=false;
         try {drawn=voxelStyled(model,style,turn,tipped,mirror,w->palette,r);}
         catch(...) {}
-        if(drawn)return keep(CardId(&model,step,tilt,(int)mirror,style),r);
+        if(drawn)return keep(id,r);
     }
     Raster r;raster(model,nullptr,fineTurn,fineTipped,mirror,colormapLump(),r);
     return keep(plain,r);
@@ -359,14 +439,18 @@ void voxelTest() {
         if(std::find(picked.begin(),picked.end(),models[i])==picked.end())picked.push_back(models[i]);
     int rows=(int)picked.size();
     std::vector<Raster> drawn((size_t)rows*voxelStyles);
-    std::vector<double> took((size_t)rows*voxelStyles,0);
+    std::vector<double> took((size_t)rows*voxelStyles,0),view((size_t)rows*voxelStyles,0);
     parallelFor(rows*voxelStyles,[&](int c) {
         const VoxelModel &m=*picked[c/voxelStyles];
         int style=c%voxelStyles;
         float turn=1.5f*doomPi/4+m.angleOffset*doomPi/180,tipped=10*doomPi/180;
         auto start=std::chrono::steady_clock::now();
         if(!style||!voxelStyled(m,style,turn,tipped,false,palette,drawn[c]))raster(m,nullptr,turn,tipped,false,colormap,drawn[c]);
-        took[c]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        auto built=std::chrono::steady_clock::now();
+        Raster again;   // a second facing, the model's style data built: what each further card costs
+        if(!style||!voxelStyled(m,style,turn+0.1f,tipped,false,palette,again))raster(m,nullptr,turn+0.1f,tipped,false,colormap,again);
+        took[c]=std::chrono::duration<double,std::milli>(built-start).count();
+        view[c]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-built).count();
     },4);
     const float unitPixels=4;
     int wide=0,tall=0;
@@ -385,9 +469,12 @@ void voxelTest() {
     saved=SDL_SavePNG(sheet,"voxelstyles.png");SDL_DestroySurface(sheet);
     fprintf(stderr,"voxelstyles: %d models x %d styles: voxelstyles.png (%s)\n",rows,voxelStyles,saved?"saved":"failed");
     for(int style=0;style<voxelStyles;++style) {
-        double ms=0;int px=0;
-        for(int row=0;row<rows;++row)ms+=took[row*voxelStyles+style],px=std::max(px,drawn[row*voxelStyles+style].size);
-        fprintf(stderr,"  %-20s %8.1f ms the %d (cards up to %d px)\n",voxelStyleName(style),ms,rows,px);
+        double ms=0,again=0;int px=0;
+        for(int row=0;row<rows;++row)ms+=took[row*voxelStyles+style],again+=view[row*voxelStyles+style],px=std::max(px,drawn[row*voxelStyles+style].size);
+        fprintf(stderr,"  %-20s %8.1f ms the %d, %7.1f ms a further facing each (cards up to %d px)\n",voxelStyleName(style),ms,rows,again/rows,px);
     }
+    size_t built=0,bytes=0;voxelStyleStats(built,bytes);
+    fprintf(stderr,"  style data kept: %zu models, %.1f MB\n",built,bytes/1048576.0);
+    voxelStyleForget();
 }
 }

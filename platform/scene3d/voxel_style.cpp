@@ -382,6 +382,9 @@ struct Data {
     std::vector<V3> pos,lift,colour;        // mesh corners: displaced, as built (vP), colour (vCol)
     std::vector<int> index;std::vector<V3> cornerN;   // three corners a triangle and vN at each
     int F=0,LW=0,LH=0;std::vector<uint8_t> views;     // EPX views: 6 layers LW x LH, RGBA, alpha depth+1
+    size_t bytes() const {
+        return tex.size()+views.size()+sizeof(V3)*(cubeN.size()+pos.size()+lift.size()+colour.size()+cornerN.size())+sizeof(int)*index.size();
+    }
 };
 const uint8_t *texel(const Data &d,int x,int y,int z) {return &d.tex[(((size_t)z*d.ys+y)*d.xs+x)*4];}
 
@@ -585,35 +588,52 @@ std::shared_ptr<const Data> build(const VoxelModel &m,const Style &st,const byte
 }
 
 // Each model's data for the style in use, built once by whoever needs it first (the others wait for it);
-// the least used go past dataMost. Never freed: the card workers may be drawing at exit.
-struct Entry { std::shared_future<std::shared_ptr<const Data>> data;uint64_t used=0; };
+// the least used go when all of it passes dataBytesMost, so a level's models (every frame of every monster in
+// it) stay built rather than pushing each other out as they animate. Never freed: the card workers may be
+// drawing at exit.
+struct Entry { std::shared_future<std::shared_ptr<const Data>> data;uint64_t used=0;size_t bytes=0; };
 std::mutex &dataLock=*new std::mutex;
 auto &dataCache=*new std::map<std::pair<const VoxelModel*,int>,Entry>;
 uint64_t dataTick=0;
-constexpr size_t dataMost=48;
+size_t dataBytes=0;
+constexpr size_t dataBytesMost=size_t(1)<<30;   // some 2-3 MB a model
+
+// With dataLock held: the least used (built) ones go until there is room, keep's own aside.
+void makeRoom(const std::pair<const VoxelModel*,int> &keep) {
+    while(dataBytes>dataBytesMost) {
+        auto oldest=dataCache.end();
+        for(auto at=dataCache.begin();at!=dataCache.end();++at)
+            if(at->first!=keep&&at->second.bytes&&(oldest==dataCache.end()||at->second.used<oldest->second.used))oldest=at;
+        if(oldest==dataCache.end())return;
+        dataBytes-=oldest->second.bytes;dataCache.erase(oldest);
+    }
+}
 
 std::shared_ptr<const Data> dataFor(const VoxelModel &m,int style,const byte *pal) {
     std::shared_future<std::shared_ptr<const Data>> found;
     std::promise<std::shared_ptr<const Data>> made;
     bool mine=false;
+    std::pair<const VoxelModel*,int> id{&m,style};
     {
         std::lock_guard<std::mutex> hold(dataLock);
-        auto it=dataCache.find({&m,style});
+        auto it=dataCache.find(id);
         if(it!=dataCache.end()) {it->second.used=++dataTick;found=it->second.data;}
         else {
-            if(dataCache.size()>=dataMost) {
-                auto oldest=dataCache.begin();
-                for(auto at=dataCache.begin();at!=dataCache.end();++at)if(at->second.used<oldest->second.used)oldest=at;
-                dataCache.erase(oldest);
-            }
             found=made.get_future().share();
-            dataCache[{&m,style}]={found,++dataTick};
+            dataCache[id]={found,++dataTick,0};
             mine=true;
         }
     }
     if(mine) {
-        try {made.set_value(build(m,styles[style],pal));}
+        std::shared_ptr<const Data> built;
+        try {built=build(m,styles[style],pal);made.set_value(built);}
         catch(...) {made.set_exception(std::current_exception());}
+        std::lock_guard<std::mutex> hold(dataLock);
+        auto it=dataCache.find(id);
+        if(built&&it!=dataCache.end()&&!it->second.bytes) {   // (unless forgotten since: the style changed)
+            it->second.bytes=std::max<size_t>(built->bytes(),1);dataBytes+=it->second.bytes;
+            makeRoom(id);
+        }
     }
     return found.get();
 }
@@ -638,7 +658,20 @@ uint16_t nearest(const byte *pal,V3 c) {
 
 const char *voxelStyleName(int style) {return styles[std::clamp(style,0,voxelStyles-1)].name;}
 
-void voxelStyleForget() {std::lock_guard<std::mutex> hold(dataLock);dataCache.clear();}
+void voxelStyleForget() {std::lock_guard<std::mutex> hold(dataLock);dataCache.clear();dataBytes=0;}
+
+bool voxelStylePrepare(const VoxelModel &m,int style,const byte *playpal) {
+    if(style<1||style>=voxelStyles||m.voxels.empty())return false;
+    {
+        std::lock_guard<std::mutex> hold(dataLock);
+        if(dataCache.count({&m,style}))return true;
+        if(dataBytes>dataBytesMost/4*3)return false;   // the rest is built when seen, the models in use kept
+    }
+    dataFor(m,style,playpal);
+    return true;
+}
+
+void voxelStyleStats(size_t &models,size_t &bytes) {std::lock_guard<std::mutex> hold(dataLock);models=dataCache.size();bytes=dataBytes;}
 
 bool voxelStyled(const VoxelModel &m,int style,float turn,float pitch,bool mirror,const byte *playpal,Raster &out) {
     if(style<1||style>=voxelStyles||m.voxels.empty())return false;

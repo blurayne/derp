@@ -318,7 +318,7 @@ static void startLevel() {
     buildShore();
     layoutBake();
     findDoors();
-    loadVoxels();voxelTest();
+    loadVoxels();voxelTest();voxelPrepareLevel();
     prepareFalls();
     prepareRagdolls();
     prepareSkeletons();

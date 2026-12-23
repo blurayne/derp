@@ -16,4 +16,8 @@ const char *voxelStyleName(int style);
 // model's style data (mesh, fills, views) is built by the first caller and shared. False for an empty model.
 bool voxelStyled(const VoxelModel &m,int style,float turn,float pitch,bool mirror,const byte *playpal,Raster &out);
 void voxelStyleForget();    // drop every model's style data (the style changed); drawing in progress keeps its own
+// Build the model's style data now (the slow part of its first card; each further facing is quick), unless the
+// data kept is three quarters of its room already. True if it is built.
+bool voxelStylePrepare(const VoxelModel &m,int style,const byte *playpal);
+void voxelStyleStats(size_t &models,size_t &bytes);   // the models' style data kept, and its size
 }

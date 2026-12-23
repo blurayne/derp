@@ -14,9 +14,12 @@ namespace doom3d {
 struct VoxelPose { std::vector<V3> positions; };
 // facing: the thing's angle minus the view's. pitch: degrees the camera looks down, 0-30.
 // pose null: a shared card, drawn once per (model, 1024th of a turn, degree of pitch, mirror) and kept (LRU, 512;
-// F4's Voxel styles at a 32nd of a turn and 5 degrees).
+// F4's Voxel styles at a 256th of a turn and 2 degrees).
 // pose set: ownKey (from voxelNewKey) names the thing's own card, drawn again each call; voxelDropKey frees it.
 RagdollCard voxelCard(const VoxelModel &model,angle_t facing,float pitch,bool mirror,const VoxelPose *pose=nullptr,int ownKey=0);
+// At level load, after loadVoxels: every model the level's things show (each frame of their sprites), so the
+// workers build their Voxel style data ahead of the first card.
+void voxelPrepareLevel();
 int voxelNewKey();
 void voxelDropKey(int key);
 void voxelTest();    // -voxeltest: a contact sheet of every loaded model at 8 facings, voxeltest.png
