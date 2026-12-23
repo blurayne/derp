@@ -35,6 +35,7 @@ const Style styles[voxelStyles]={
     {"Plain voxels",        0,   1,   1,  1.3f, 1,    0.35f,0,    1,   0.1f, 0,   0,  0,    1,    3,    0,  30, 0.2f, 3, 0, 0,    1},
 };
 constexpr float hdPixels=4,cardMost=480;   // pixels a map unit for the drawn styles, the widest card they make
+constexpr float retroPixels=1.5f;          // pixels a voxel for the pixelated ones (the lab's one, a little finer)
 
 V3 mix(V3 a,V3 b,float t) {return a+(b-a)*t;}
 V3 times(V3 a,V3 b) {return {a.x*b.x,a.y*b.y,a.z*b.z};}
@@ -698,7 +699,7 @@ bool voxelStyled(const VoxelModel &m,int style,float turn,float pitch,bool mirro
     if(st.surf)for(V3 p:d.pos)extend(seen(p));
     else for(const Voxel &v:m.voxels)extend(view(centre(v)));
     float reach=std::max(wide,(hi-lo)/2)+s;
-    float k=st.pix>1?1/s:std::clamp(cardMost/(2*reach),0.5f,hdPixels);
+    float k=st.pix>1?retroPixels/s:std::clamp(cardMost/(2*reach),0.5f,hdPixels);
     int size=std::clamp((int)std::ceil(2*reach*k)+2,4,1024);
     float half=size/2.0f;
     out.size=size;out.k=k;out.up=(lo+hi)/2;out.pivotColumn=half;out.pivotRow=half+out.up*k;
